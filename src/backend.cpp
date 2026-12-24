@@ -1,7 +1,5 @@
 #include "backend.h"
 
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QProcess>
 #include <QStandardPaths>
 #include <QTimer>
@@ -155,18 +153,12 @@ void Backend::dataChanged() {
         auto isFrom = [&](const DockerTarget &from) {
             return mark.value("where") == from.name && mark.value("address") == from.host && mark.value("daemon") == from.daemon;
         };
-        if (kind == "pod") {
-            if (!c.podsLoaded || !c.podsProblem.code.isEmpty())
-                return false;
-            look(c.pods, mark.value("where") == c.context && mark.value("address") == c.server);
-        } else {
-            if (kind == "container" && c.useLoaded && c.useProblem.code.isEmpty())
-                look(c.use, isFrom(c.useFrom));
-            else if (kind == "container" || !c.diskLoaded || !c.diskProblem.code.isEmpty())
-                return false;
-            if (!there && c.diskLoaded && c.diskProblem.code.isEmpty())
-                look(c.disk, isFrom(c.diskFrom));
-        }
+        if (kind == "container" && c.useLoaded && c.useProblem.code.isEmpty())
+            look(c.use, isFrom(c.useFrom));
+        else if (kind == "container" || !c.diskLoaded || !c.diskProblem.code.isEmpty())
+            return false;
+        if (!there && c.diskLoaded && c.diskProblem.code.isEmpty())
+            look(c.disk, isFrom(c.diskFrom));
         if (!there && changed && !busy())
             m_failures << QVariantMap{{"name", mark.value("name")}, {"kind", kind}, {"id", ""}, {"code", "replaced"}, {"error", ""}};
         return !there;
@@ -304,10 +296,9 @@ QVariantMap Backend::describe(const Node &node) const {
                 {"items", int(node.children.size())}});
     // Where it is, so that what is agreed to there isn't done elsewhere.
     if (m_scope == "pods") {
-        map["context"] = map["where"] = m_collector.context;
-        map["address"] = m_collector.server;
+        map["context"] = m_collector.context;
     } else {
-        const DockerTarget &from = m_metric == "disk" ? m_collector.diskFrom : m_collector.useFrom;
+        const DockerTarget &from = dockerFrom();
         map["where"] = from.name;
         map["address"] = from.host;
         map["daemon"] = from.daemon;
@@ -326,7 +317,7 @@ QVariantMap Backend::selected() const {
     map["share"] = total > 0 ? found->value(m_metric) / total : 0;
     if (const Node *pod = found->kind == "part" ? node(m_selected.section('/', 0, 1)) : found; pod->kind == "pod")
         map["ports"] = portsOf(*pod);
-    map["marked"] = isMarked(found->kind == "part" ? m_selected.section('/', 0, 1) : m_selected);
+    map["marked"] = isMarked(m_selected);
     return map;
 }
 
@@ -471,12 +462,9 @@ bool Backend::isMarked(const QString &id) const {
 }
 
 void Backend::toggleMark(const QString &id) {
-    if (busy())
+    if (busy() || lookOnly())
         return;
     const Node *found = node(id);
-    // A container can't leave its pod alone, so marking one marks the pod.
-    if (found && found->kind == "part")
-        found = node(id.section('/', 0, 1));
     if (!found)
         return;
     QList<const Node *> wanted;
@@ -506,17 +494,11 @@ void Backend::unmarkAll() {
 }
 
 static QStringList dockerAt(const QVariantMap &target) {
-    return QStringList{"docker"} + DockerTarget::argumentsFor(target.value("where").toString(), target.value("address").toString());
+    return DockerTarget::argumentsFor(target.value("where").toString(), target.value("address").toString());
 }
 
 QList<QStringList> Backend::removal(const QVariantMap &mark) {
     const QString kind = mark.value("kind").toString();
-    if (kind == "pod")
-        // Asked of the API itself, since `kubectl delete pod` goes by name
-        // alone; removalInput() says which pod of that name it has to be.
-        return {{"kubectl", "--context", mark.value("where").toString(), "--server", mark.value("address").toString(), "delete",
-                 "--raw", "/api/v1/namespaces/" + mark.value("namespace").toString() + "/pods/" + mark.value("pod").toString(),
-                 "--filename", "-"}};
     const QStringList docker = dockerAt(mark);
     if (kind == "container") {
         const QString id = mark.value("container").toString();
@@ -534,15 +516,6 @@ QList<QStringList> Backend::removal(const QVariantMap &mark) {
     return {};
 }
 
-static QByteArray removalInput(const QVariantMap &mark) {
-    if (mark.value("kind") != "pod")
-        return {};
-    // The server compares this in the same step as it deletes.
-    return QJsonDocument(QJsonObject{{"apiVersion", "v1"}, {"kind", "DeleteOptions"},
-                                     {"preconditions", QJsonObject{{"uid", mark.value("identity").toString()}}}})
-        .toJson(QJsonDocument::Compact);
-}
-
 void Backend::removeMarked() {
     // Containers go before the images and volumes they hold on to.
     QList<Step> steps;
@@ -550,13 +523,13 @@ void Backend::removeMarked() {
         for (const QVariant &value : std::as_const(m_marks)) {
             const QVariantMap mark = value.toMap();
             if ((mark.value("kind") == "container") == containers)
-                steps << Step{mark, true, removal(mark), removalInput(mark)};
+                steps << Step{mark, true, removal(mark)};
         }
     run(steps);
 }
 
 QVariantMap Backend::power(const QString &id) const {
-    const Node *found = node(id);
+    const Node *found = lookOnly() ? nullptr : node(id);
     QList<const Node *> all;
     if (found)
         collect(*found, [](const Node &n) { return n.kind == "container"; }, &all);
@@ -569,13 +542,13 @@ QVariantMap Backend::power(const QString &id) const {
 
 void Backend::runPower(const QString &id, bool stop) {
     const Node *found = node(id);
-    if (!found)
+    if (!found || lookOnly())
         return;
     QList<const Node *> all;
     collect(*found, [stop](const Node &n) { return n.kind == "container" && n.info.value("up").toBool() == stop; }, &all);
     QList<Step> steps;
     for (const Node *n : std::as_const(all))
-        steps << Step{describe(*n), false, {dockerAt(describe(*n)) + QStringList{stop ? "stop" : "start", n->info.value("container").toString()}}, {}};
+        steps << Step{describe(*n), false, {dockerAt(describe(*n)) + QStringList{stop ? "stop" : "start", n->info.value("container").toString()}}};
     run(steps);
 }
 
@@ -591,15 +564,9 @@ void Backend::run(QList<Step> steps) {
 void Backend::verify(const QVariantMap &target, std::function<void(const QString &, const QString &)> done) {
     const QString kind = target.value("kind").toString(), identity = target.value("identity").toString();
     // Without knowing what was agreed to, there is nothing to hold it to.
-    if (target.value("address").toString().isEmpty() || (identity.isEmpty() && kind != "cache")
-        || (kind != "pod" && target.value("daemon").toString().isEmpty())) {
+    if ((identity.isEmpty() && kind != "cache")
+        || target.value("daemon").toString().isEmpty() || !DockerTarget::isLocal(target.value("address").toString())) {
         done("unknown", {});
-        return;
-    }
-    if (kind == "pod") {
-        findCluster(this, m_collector.kubectl(), false, [target, done](const KubeTarget &now) {
-            done(now.context == target.value("where") && now.server == target.value("address") ? "" : "moved", {});
-        });
         return;
     }
     findDocker(this, m_collector.docker(), [=](const DockerTarget &now) {
@@ -658,18 +625,14 @@ void Backend::runNext(QList<Step> steps) {
             skip(std::move(steps), code, error);
             return;
         }
-        QStringList command = steps.first().commands.takeFirst();
-        const QString program = command.takeFirst() == "kubectl" ? m_collector.kubectl() : m_collector.docker();
-        const QByteArray input = steps.first().input;
+        const QStringList command = steps.first().commands.takeFirst();
         // Clearing a large build cache takes minutes.
-        runCommand(this, program, command, [this, steps](const Result &result) mutable {
+        runCommand(this, m_collector.docker(), command, [this, steps](const Result &result) mutable {
             if (result.ok())
                 runNext(std::move(steps));
-            else if (steps.first().target.value("kind") == "pod" && result.error.contains("(Conflict)"))
-                skip(std::move(steps), "replaced", {});
             else
                 skip(std::move(steps), {}, result.error);
-        }, 600000, input);
+        }, 600000);
     });
 }
 

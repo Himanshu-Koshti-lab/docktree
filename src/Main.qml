@@ -79,7 +79,7 @@ ApplicationWindow {
         if (node.kind === "volume") return qsTr("Volume no container uses")
         return node.status || ""
     }
-    function canMark(node) { return !backend.readOnly && (node.markable === true || node.kind === "part" || node.kind === "group" || node.kind === "section") }
+    function canMark(node) { return backend.scope === "containers" && !backend.lookOnly && (node.markable === true || node.kind === "group" || node.kind === "section") }
 
     // The side panel's rows, as label and value in turn.
     function facts(node) {
@@ -110,12 +110,12 @@ ApplicationWindow {
         add(qsTr("Image"), node.kind === "container" ? node.image : "")
         add(qsTr("Ports"), node.kind === "container" ? node.ports : "")
         if (node.keep === "read-only") add(qsTr("Access"), qsTr("Info only: kubectl isn't installed"))
+        if (backend.lookOnly) add(qsTr("Access"), qsTr("Look only: this Docker is reached over the network"))
         if (node.kind === "image") add(qsTr("With shared layers"), bytes(node.full))
         if (node.kind === "image" || node.kind === "volume")
             add(qsTr("Used by"), node.usedBy || (node.users > 0 ? qsTr("%Ln containers", "", node.users) : qsTr("Nothing")))
         if (node.reclaimable > 0) add(qsTr("Can be freed"), bytes(node.reclaimable))
         if (node.kind === "container" && node.keep === "kind-node") add(qsTr("Remove"), qsTr("With kind delete cluster"))
-        if (node.keep === "static-pod") add(qsTr("Remove"), qsTr("Not from here: its node runs it from a file"))
         return rows
     }
 
@@ -137,13 +137,11 @@ ApplicationWindow {
         }
         forwardDialog.ask(id, item.pod, port)
     }
-    // Which Docker or cluster something is in, for a question about it.
-    function place(item) {
-        return (item.kind === "pod" ? qsTr("Cluster: %1 at %2") : qsTr("Docker: %1 at %2")).arg(item.where || "?").arg(item.address || "?")
-    }
+    // Which Docker something is in, for a question about it.
+    function place(item) { return qsTr("Docker: %1 at %2").arg(item.where || "?").arg(item.address || "?") }
     function failureText(failure) {
         switch (failure.code) {
-        case "moved": return qsTr("left alone, as Docker or the cluster is another one now. Mark it again to review it.")
+        case "moved": return qsTr("left alone, as Docker is another one now. Mark it again to review it.")
         case "replaced": return qsTr("left alone, as it changed since it was marked. Mark it again to review it.")
         case "unknown": return qsTr("left alone, as Docktree couldn't tell exactly which one it is.")
         default: return failure.error
@@ -395,6 +393,7 @@ ApplicationWindow {
                             { keys: "?", action: qsTr("all keys") }
                         // Without kubectl there is only looking around.
                         ].filter(hint => !backend.readOnly || ["Enter", "⌫", "?"].includes(hint.keys))
+                            .filter(hint => backend.scope === "containers" && !backend.lookOnly || !["Space", "C", "S"].includes(hint.keys))
                         delegate: RowLayout {
                             id: hint
                             required property var modelData

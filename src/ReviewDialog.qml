@@ -13,26 +13,23 @@ AppDialog {
     function effect(mark) {
         switch (mark.kind) {
         case "container": return mark.up ? qsTr("Stopped, then removed. Its volumes stay.") : qsTr("Removed. Its volumes stay.")
-        case "pod": return mark.owner ? qsTr("Deleted. Its %1 starts a new one.").arg(mark.owner)
-                                      : qsTr("Deleted for good. Nothing starts it again.")
         case "image": return qsTr("Removed. Pull or build it again to use it.")
         case "volume": return qsTr("Deleted for good, with the data in it.")
         default: return qsTr("Cleared. The next builds take longer.")
         }
     }
-    function final(mark) { return mark.kind === "volume" || (mark.kind === "pod" && !mark.owner) }
+    function final(mark) { return mark.kind === "volume" }
 
     // Which of that name it is: the one thing another can't have.
     function identity(mark) {
         const id = String(mark.identity || "")
         switch (mark.kind) {
-        case "pod": return qsTr("%1 · UID %2").arg(mark.namespace).arg(id)
         case "volume": return qsTr("%1 · made %2").arg(mark.volume.slice(0, 24)).arg(id)
         case "cache": return ""
         default: return qsTr("ID %1").arg(id.replace("sha256:", "").slice(0, 12))
         }
     }
-    // Marks can come from Docker and from the cluster, so each is named once.
+    // Every mark is from the same Docker, or was dropped when that changed.
     readonly property var places: {
         const found = []
         for (const mark of backend.marked) {

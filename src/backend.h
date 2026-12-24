@@ -38,6 +38,9 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList forwards READ forwards NOTIFY changed)
     // There is no kubectl: the pods can be looked at, and nothing else.
     Q_PROPERTY(bool readOnly READ readOnly NOTIFY changed)
+    // This Docker is reached over the network, so nothing in it is removed,
+    // stopped or started from here; see DockerTarget::isLocal.
+    Q_PROPERTY(bool lookOnly READ lookOnly NOTIFY changed)
     // Removing, stopping or starting is under way, and what failed last time.
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(QVariantList failures READ failures NOTIFY changed)
@@ -64,6 +67,7 @@ public:
     QVariantList attention() const;
     QVariantList marked() const { return m_marks; }
     QVariantList forwards() const { return m_forwards; }
+    bool lookOnly() const { return m_scope == "containers" && !DockerTarget::isLocal(dockerFrom().host); }
     bool readOnly() const { return m_scope == "pods" && m_collector.podsReadOnly; }
     bool busy() const { return m_busy != nullptr; }
     QVariantList failures() const { return m_failures; }
@@ -97,8 +101,8 @@ public:
     Q_INVOKABLE void dismissFailures();
 
     // The commands that remove a mark, in order, at the address it was shown
-    // with. Nothing is forced: docker and kubectl refuse what is still in use,
-    // and the window says so.
+    // with. Nothing is forced: docker refuses what is still in use, and the
+    // window says so. Pods are only looked at and forwarded to.
     static QList<QStringList> removal(const QVariantMap &mark);
     QStringList logCommand(const QString &id) const;
 
@@ -110,10 +114,10 @@ private:
     struct Step {
         QVariantMap target; // As it was shown when it was agreed to.
         bool marked = false;
-        QList<QStringList> commands; // Each starts with its program.
-        QByteArray input;
+        QList<QStringList> commands; // What docker is given.
     };
     const Node &tree() const;
+    const DockerTarget &dockerFrom() const { return m_metric == "disk" ? m_collector.diskFrom : m_collector.useFrom; }
     const Node *root() const;
     const Node *node(const QString &id) const;
     Collector::Problem problem() const;

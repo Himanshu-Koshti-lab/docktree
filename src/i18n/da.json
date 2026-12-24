@@ -144,5 +144,6 @@
   "open": "åbn",
   "review": "gennemgå",
   "stop or start": "stop eller start",
-  "up": "op"
+  "up": "op",
+  "Look only: this Docker is reached over the network": "Kun til at se: denne Docker nås over netværket"
 }

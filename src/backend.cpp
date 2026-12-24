@@ -307,7 +307,7 @@ QVariantMap Backend::describe(const Node &node) const {
         map["context"] = map["where"] = m_collector.context;
         map["address"] = m_collector.server;
     } else {
-        const DockerTarget &from = m_metric == "disk" ? m_collector.diskFrom : m_collector.useFrom;
+        const DockerTarget &from = dockerFrom();
         map["where"] = from.name;
         map["address"] = from.host;
         map["daemon"] = from.daemon;
@@ -471,7 +471,7 @@ bool Backend::isMarked(const QString &id) const {
 }
 
 void Backend::toggleMark(const QString &id) {
-    if (busy())
+    if (busy() || lookOnly())
         return;
     const Node *found = node(id);
     // A container can't leave its pod alone, so marking one marks the pod.
@@ -556,7 +556,7 @@ void Backend::removeMarked() {
 }
 
 QVariantMap Backend::power(const QString &id) const {
-    const Node *found = node(id);
+    const Node *found = lookOnly() ? nullptr : node(id);
     QList<const Node *> all;
     if (found)
         collect(*found, [](const Node &n) { return n.kind == "container"; }, &all);
@@ -569,7 +569,7 @@ QVariantMap Backend::power(const QString &id) const {
 
 void Backend::runPower(const QString &id, bool stop) {
     const Node *found = node(id);
-    if (!found)
+    if (!found || lookOnly())
         return;
     QList<const Node *> all;
     collect(*found, [stop](const Node &n) { return n.kind == "container" && n.info.value("up").toBool() == stop; }, &all);
@@ -592,7 +592,7 @@ void Backend::verify(const QVariantMap &target, std::function<void(const QString
     const QString kind = target.value("kind").toString(), identity = target.value("identity").toString();
     // Without knowing what was agreed to, there is nothing to hold it to.
     if (target.value("address").toString().isEmpty() || (identity.isEmpty() && kind != "cache")
-        || (kind != "pod" && target.value("daemon").toString().isEmpty())) {
+        || (kind != "pod" && (target.value("daemon").toString().isEmpty() || !DockerTarget::isLocal(target.value("address").toString())))) {
         done("unknown", {});
         return;
     }

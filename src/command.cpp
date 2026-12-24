@@ -104,9 +104,7 @@ void findCluster(QObject *context, const QString &kubectl, bool localOnly, std::
 }
 
 QStringList DockerTarget::argumentsFor(const QString &name, const QString &host) {
-    // The address itself where that is all there is to it. A TCP one can have
-    // certificates that only its context knows.
-    if (host.startsWith("unix://") || host.startsWith("ssh://"))
+    if (isLocal(host))
         return {"--host", host};
     return name.isEmpty() ? QStringList() : QStringList{"--context", name};
 }

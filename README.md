@@ -21,27 +21,25 @@ theme and language, live (English and Danish so far).
 
 ## Removing
 
-Nothing happens until you review the marked list and press Remove. Nothing is
-forced: a container is stopped before it is removed and keeps its volumes, and
-what Docker says is in use can't be marked. **Volumes are deleted with their
-data**, and so are pods that nothing recreates; the review says so in red. A kind
-cluster's nodes and static pods can't be removed from here.
-
-## Removing
-
 ![The review: which Docker it is, and what is removed, each with its identity](docs/review.png)
 
-Nothing is removed before you have seen the review. It names the Docker or cluster
-and its address, and says exactly which one each item is: a container's or image's
-ID, a pod's UID, when a volume was made.
+Nothing happens until you review the marked list and press **Remove**. The review
+names the Docker or cluster and its address, and says exactly which one each item
+is: a container's or image's ID, a pod's UID, when a volume was made.
 
+- Nothing is forced: a container is stopped before it is removed and keeps its
+  volumes, and what Docker says is in use can't be marked.
+- **Volumes are deleted with their data**, and so are pods that nothing recreates;
+  the review says so in red.
+- A kind cluster's nodes and static pods can't be removed from here.
 - What you agree to is held to that address and that identity. Both are checked
   again right before each command, and a pod's UID by the cluster itself as it deletes.
 - If the context, the daemon or the item is another one by then, it is left alone
   and unmarked. To remove it you mark and review it again.
+- Only a Docker at a local socket can be changed. One reached over TCP or SSH is
+  look only: containers there aren't stopped, started or removed.
 - Docker has no such check of its own for a volume or an image's tag, so between
   Docktree's check and the removal there is a moment in which one could change.
-- Nothing is forced: what is in use stays, and Docktree says so.
 
 ## Port forwards
 

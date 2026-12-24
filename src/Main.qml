@@ -79,7 +79,7 @@ ApplicationWindow {
         if (node.kind === "volume") return qsTr("Volume no container uses")
         return node.status || ""
     }
-    function canMark(node) { return !backend.readOnly && (node.markable === true || node.kind === "part" || node.kind === "group" || node.kind === "section") }
+    function canMark(node) { return !backend.readOnly && !backend.lookOnly && (node.markable === true || node.kind === "part" || node.kind === "group" || node.kind === "section") }
 
     // The side panel's rows, as label and value in turn.
     function facts(node) {
@@ -110,6 +110,7 @@ ApplicationWindow {
         add(qsTr("Image"), node.kind === "container" ? node.image : "")
         add(qsTr("Ports"), node.kind === "container" ? node.ports : "")
         if (node.keep === "read-only") add(qsTr("Access"), qsTr("Info only: kubectl isn't installed"))
+        if (backend.lookOnly) add(qsTr("Access"), qsTr("Look only: this Docker is reached over the network"))
         if (node.kind === "image") add(qsTr("With shared layers"), bytes(node.full))
         if (node.kind === "image" || node.kind === "volume")
             add(qsTr("Used by"), node.usedBy || (node.users > 0 ? qsTr("%Ln containers", "", node.users) : qsTr("Nothing")))
@@ -395,6 +396,7 @@ ApplicationWindow {
                             { keys: "?", action: qsTr("all keys") }
                         // Without kubectl there is only looking around.
                         ].filter(hint => !backend.readOnly || ["Enter", "⌫", "?"].includes(hint.keys))
+                            .filter(hint => !backend.lookOnly || !["Space", "C", "S"].includes(hint.keys))
                         delegate: RowLayout {
                             id: hint
                             required property var modelData

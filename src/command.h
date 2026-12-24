@@ -42,6 +42,10 @@ struct DockerTarget {
     QString name, host, daemon;
     QStringList arguments; // Hold every call after this one to it.
     static QStringList argumentsFor(const QString &name, const QString &host);
+    // A socket on this machine is the whole of its address. Any other one also
+    // goes by certificates or an ssh configuration, which docker looks up anew
+    // with every command, so what it leads to can't be held to.
+    static bool isLocal(const QString &host) { return host.startsWith("unix://"); }
 };
 void findDocker(QObject *context, const QString &docker, std::function<void(const DockerTarget &)> done);
 

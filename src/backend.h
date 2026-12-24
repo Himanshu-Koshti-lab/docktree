@@ -38,6 +38,9 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList forwards READ forwards NOTIFY changed)
     // There is no kubectl: the pods can be looked at, and nothing else.
     Q_PROPERTY(bool readOnly READ readOnly NOTIFY changed)
+    // This Docker is reached over the network, so nothing in it is removed,
+    // stopped or started from here; see DockerTarget::isLocal.
+    Q_PROPERTY(bool lookOnly READ lookOnly NOTIFY changed)
     // Removing, stopping or starting is under way, and what failed last time.
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(QVariantList failures READ failures NOTIFY changed)
@@ -64,6 +67,7 @@ public:
     QVariantList attention() const;
     QVariantList marked() const { return m_marks; }
     QVariantList forwards() const { return m_forwards; }
+    bool lookOnly() const { return m_scope == "containers" && !DockerTarget::isLocal(dockerFrom().host); }
     bool readOnly() const { return m_scope == "pods" && m_collector.podsReadOnly; }
     bool busy() const { return m_busy != nullptr; }
     QVariantList failures() const { return m_failures; }
@@ -114,6 +118,7 @@ private:
         QByteArray input;
     };
     const Node &tree() const;
+    const DockerTarget &dockerFrom() const { return m_metric == "disk" ? m_collector.diskFrom : m_collector.useFrom; }
     const Node *root() const;
     const Node *node(const QString &id) const;
     Collector::Problem problem() const;

@@ -144,5 +144,6 @@
   "open": "open",
   "review": "review",
   "stop or start": "stop or start",
-  "up": "up"
+  "up": "up",
+  "Look only: this Docker is reached over the network": "Look only: this Docker is reached over the network"
 }

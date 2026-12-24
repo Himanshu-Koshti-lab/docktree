@@ -235,6 +235,39 @@ private slots:
         QCOMPARE(calls(log, " delete ").size(), mark.startsWith("p:") && code == "replaced" ? 1 : 0);
     }
 
+    void aDockerOverTheNetworkIsLookOnly_data() {
+        QTest::addColumn<QByteArray>("host");
+        QTest::newRow("tcp") << QByteArray("tcp://203.0.113.9:2376");
+        QTest::newRow("ssh") << QByteArray("ssh://somewhere");
+    }
+    void aDockerOverTheNetworkIsLookOnly() {
+        QFETCH(QByteArray, host);
+        QTemporaryDir dir;
+        const QString log = dir.filePath("log");
+        qputenv("DOCKTREE_FAKE_LOG", log.toUtf8());
+        qputenv("DOCKER_HOST", host);
+        Backend backend(fake("docker"), fake("kubectl"));
+        backend.refresh();
+        QTRY_VERIFY(backend.loaded());
+        QCOMPARE(backend.totals()["count"].toInt(), 8);
+        QVERIFY(backend.lookOnly());
+        for (const char *metric : {"memory", "disk"}) {
+            backend.setMetric(metric);
+            QTRY_VERIFY(backend.loaded());
+            for (const QString &id : {container(8), QString("cache"), QString("v:old-shop-data"), QString("i:shop/api:3.1.0")})
+                backend.toggleMark(id);
+        }
+        QVERIFY(backend.marked().isEmpty());
+        backend.setMetric("memory");
+        QVERIFY(backend.power("g:compose/blog")["names"].toStringList().isEmpty());
+        backend.stop("g:compose/blog");
+        backend.start(container(8));
+        backend.removeMarked();
+        QVERIFY(!backend.busy());
+        for (const QString &call : calls(log, ""))
+            QVERIFY2(!call.contains(QRegularExpression(" (stop|start|rm|prune) ")), qPrintable(call));
+    }
+
     void aMarkGoesWhenItsNameIsTakenOver() {
         Backend backend(fake("docker"), fake("kubectl"));
         backend.setMetric("disk");

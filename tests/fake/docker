@@ -37,6 +37,8 @@ if args[:1] == ["exec"]:
     # The kubectl a kind control plane carries: the one beside this file.
     rest = args[args.index("kubectl") + 3:]
     os.execv(os.path.join(os.path.dirname(os.path.abspath(__file__)), "kubectl"), ["kubectl"] + rest)
+elif args[:2] == ["context", "inspect"]:
+    print(os.environ.get("DOCKER_HOST", "unix:///var/run/docker.sock"))
 elif args[:1] == ["ps"] and "--filter" in args:
     print("demo-control-plane\tdemo")
 elif args[:1] == ["ps"]:

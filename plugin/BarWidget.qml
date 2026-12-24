@@ -12,6 +12,10 @@ import qs.Commons as Commons
 // `docktree watch` follows Docker's and the cluster's own events, so nothing is
 // polled for the bar. What each one uses has no events; it is read only while
 // the card is open.
+//
+// Setting (inline in this widget's shell.json layout entry):
+//   remote - also follow a Docker or cluster that isn't on this machine
+//            (default false: those are not contacted at all)
 BarWidget {
   id: root
   moduleName: "himanshu.docktree"
@@ -21,6 +25,18 @@ BarWidget {
   property var now: null       // { containers, pods } from `docktree watch`
   property var use: null       // the same with what they use, from `docktree status`
   property bool missing: false // docktree itself isn't installed
+  readonly property bool remote: setting("remote", false) === true
+  readonly property var scope: remote ? [] : ["--local"]
+  property bool switching: false // stopped only to start again with another scope
+  onRemoteChanged: {
+    switching = true
+    now = null
+    use = null
+    watcher.running = false
+    revive.interval = 200
+    revive.restart()
+  }
+
   property bool popupOpen: false
   readonly property bool opened: popupOpen
   function open() { popupOpen = true }
@@ -57,21 +73,33 @@ BarWidget {
   Process {
     id: watcher
     running: true
-    command: ["docktree", "watch"]
+    command: ["docktree", "watch"].concat(root.scope)
     stdout: SplitParser {
       onRead: function(line) {
         var value = root.parsed(line)
         if (value) { root.now = value; root.missing = false }
       }
     }
-    // Not found, or replaced by a new build: try again in a while.
-    onExited: { root.missing = root.now === null; revive.start() }
+    // Not found, too old, or replaced by a new build: try again in a while. A
+    // program that isn't there never exits, it only stops running.
+    onRunningChanged: {
+      if (running) return
+      if (!root.switching) root.missing = root.now === null
+      revive.start()
+    }
   }
-  Timer { id: revive; interval: 30000; onTriggered: watcher.running = true }
+  Timer { id: revive; interval: 30000; onTriggered: { interval = 30000; root.switching = false; watcher.running = true } }
+
+  // Where the README says how to install the app. A fixed address, opened only
+  // when it is asked for.
+  function openGuide() {
+    popupOpen = false
+    if (root.bar) root.bar.run("xdg-open https://github.com/Himanshu-Koshti-lab/docktree#install")
+  }
 
   Process {
     id: reader
-    command: ["docktree", "status", "--json"]
+    command: ["docktree", "status", "--json"].concat(root.scope)
     stdout: StdioCollector { onStreamFinished: { var value = root.parsed(text); if (value) root.use = value } }
   }
   Timer {
@@ -105,42 +133,8 @@ BarWidget {
     owner: root
     open: root.popupOpen
     contentWidth: popup.fittedContentWidth(Style.space(340))
-    contentHeight: popup.fittedContentHeight(column.implicitHeight)
+    contentHeight: popup.fittedContentHeight(card.implicitHeight)
 
-    Column {
-      id: column
-      width: parent.width
-      spacing: Style.space(14)
-
-      PlainText {
-        width: parent.width
-        visible: root.missing
-        text: root.str("missing")
-        wrapMode: Text.Wrap
-      }
-      Side {
-        width: parent.width
-        visible: !root.missing
-        widget: root
-        title: root.str("containers")
-        now: root.containers
-        use: root.use ? root.use.containers : null
-      }
-      Side {
-        width: parent.width
-        visible: !root.missing
-        widget: root
-        title: root.str("pods")
-        now: root.pods
-        use: root.use ? root.use.pods : null
-      }
-      Button {
-        width: parent.width
-        visible: !root.missing
-        bordered: true
-        text: root.str("open")
-        onClicked: root.openApp()
-      }
-    }
+    Card { id: card; width: parent.width; widget: root }
   }
 }

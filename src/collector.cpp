@@ -18,6 +18,12 @@ static Collector::Problem problemOf(const Result &result) {
 static const QStringList psArguments{"ps", "--all", "--no-trunc", "--format", parse::psFormat};
 
 void Collector::refreshUse() {
+    if (!dockerRemote.isEmpty()) {
+        useLoaded = true;
+        useProblem = {"remote", dockerRemote};
+        emit useChanged();
+        return;
+    }
     if (m_useBusy)
         return;
     m_useBusy = true;
@@ -82,31 +88,28 @@ void Collector::refreshPods() {
     if (m_podsBusy)
         return;
     m_podsBusy = true;
-    runCommand(this, m_kubectl, {"config", "current-context"}, [this](const Result &current) {
-        if (!current.started) {
-            findKindKubectl(this, m_docker, [this](const QStringList &arguments, const QString &cluster) {
+    findCluster(this, m_kubectl, localOnly, [this](const KubeTarget &cluster) {
+        podsReadOnly = false;
+        context = cluster.context;
+        if (!cluster.remote.isEmpty()) {
+            finishPods({"remote", cluster.remote});
+        } else if (cluster.started && !cluster.error.isEmpty()) {
+            finishPods({"context", cluster.error});
+        } else if (cluster.started) {
+            readPods(m_kubectl, cluster.arguments);
+        } else if (!dockerRemote.isEmpty()) {
+            finishPods({"missing", {}});
+        } else {
+            findKindKubectl(this, m_docker, [this](const QStringList &arguments, const QString &name) {
                 podsReadOnly = !arguments.isEmpty();
-                context = podsReadOnly ? "kind-" + cluster : QString();
                 if (podsReadOnly) {
+                    context = "kind-" + name;
                     readPods(m_docker, arguments);
                 } else {
-                    pods = {};
                     finishPods({"missing", {}});
                 }
             });
-            return;
         }
-        podsReadOnly = false;
-        if (!current.ok()) {
-            pods = {};
-            context.clear();
-            finishPods({"context", current.error});
-            return;
-        }
-        // The context is pinned for every call after, so a switch halfway
-        // can't mix two clusters, and a delete goes where the pod was seen.
-        context = QString::fromUtf8(current.out).trimmed();
-        readPods(m_kubectl, {"--context", context});
     });
 }
 
@@ -169,6 +172,8 @@ void Collector::readSummaries(const QString &program, const QStringList &before,
 }
 
 void Collector::finishPods(const Problem &problem) {
+    if (!problem.code.isEmpty() && problem.code != "stats")
+        pods = {};
     m_podsBusy = false;
     podsLoaded = true;
     podsProblem = problem;

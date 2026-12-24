@@ -54,6 +54,9 @@ if "port-forward" in args:
     while not (rolled and os.path.exists(rolled) and target.endswith("x2kvp")):
         time.sleep(0.05)
     sys.exit("error: lost connection to pod")
+elif "view" in args:
+    print(os.environ.get("DOCKTREE_FAKE_CONFIG", json.dumps(
+        {"clusters": [{"cluster": {"server": "https://127.0.0.1:6443"}}], "users": [{"user": {}}]})))
 elif args == ["config", "current-context"]:
     print("kind-demo")
 elif "--raw" in args:

@@ -21,7 +21,8 @@ class Watcher : public QObject {
 public:
     explicit Watcher(QString docker = "docker", QString kubectl = "kubectl", QObject *parent = nullptr);
     ~Watcher() override;
-    void start();
+    // With localOnly, only what runs on this machine; see Collector.
+    void start(bool localOnly = false, const QString &dockerRemote = {});
     QJsonObject json() const;
 
 signals:
@@ -37,11 +38,11 @@ private:
     void announce();
     void stop(QProcess *&process);
 
-    QString m_docker, m_kubectl, m_context;
+    QString m_docker, m_kubectl, m_context, m_dockerRemote;
     QProcess *m_events = nullptr, *m_pods = nullptr;
     QTimer m_listSoon, m_dockerRetry, m_podsRetry, m_announceSoon;
     QByteArray m_buffer;
-    bool m_replaying = false;
+    bool m_replaying = false, m_localOnly = false;
     QHash<QString, QVariantMap> m_podStore;
     QJsonObject m_dockerStatus, m_podStatus, m_last;
     class QFileSystemWatcher *m_config;

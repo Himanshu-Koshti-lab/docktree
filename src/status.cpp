@@ -88,12 +88,19 @@ void Watcher::stop(QProcess *&process) {
     process = nullptr;
 }
 
-void Watcher::start() {
+void Watcher::start(bool localOnly, const QString &dockerRemote) {
+    m_localOnly = localOnly;
+    m_dockerRemote = dockerRemote;
     watchDocker();
     watchPods();
 }
 
 void Watcher::watchDocker() {
+    if (!m_dockerRemote.isEmpty()) {
+        m_dockerStatus = side({}, {"remote", m_dockerRemote});
+        m_announceSoon.start();
+        return;
+    }
     stop(m_events);
     m_events = new QProcess(this);
     dieWithParent(m_events);
@@ -124,14 +131,20 @@ void Watcher::listContainers() {
 
 void Watcher::watchPods() {
     m_podsRetry.stop();
-    runCommand(this, m_kubectl, {"config", "current-context"}, [this](const Result &current) {
-        if (current.ok()) {
-            m_context = QString::fromUtf8(current.out).trimmed();
-            followPods(m_kubectl, {"--context", m_context});
+    findCluster(this, m_kubectl, m_localOnly, [this](const KubeTarget &cluster) {
+        if (!cluster.remote.isEmpty()) {
+            losePods("remote", cluster.remote);
+            // Remembered, so that only another context has it looked at again.
+            m_context = cluster.context;
             return;
         }
-        if (current.started) {
-            losePods("context", current.error);
+        if (cluster.started && cluster.error.isEmpty()) {
+            m_context = cluster.context;
+            followPods(m_kubectl, cluster.arguments);
+            return;
+        }
+        if (cluster.started || !m_dockerRemote.isEmpty()) {
+            losePods(cluster.started ? "context" : "missing", cluster.started ? cluster.error : QString());
             return;
         }
         findKindKubectl(this, m_docker, [this](const QStringList &arguments, const QString &cluster) {

@@ -25,6 +25,22 @@ void runCommand(QObject *context, const QString &program, const QStringList &arg
 void findKindKubectl(QObject *context, const QString &docker,
                      std::function<void(const QStringList &arguments, const QString &cluster)> done);
 
+// Where kubectl's current context leads. With localOnly it must be a cluster on
+// this machine: a loopback address, with no proxy and no login helper to run.
+struct KubeTarget {
+    bool started = true; // false when kubectl isn't installed
+    QString error;       // kubectl has no context, in its own words.
+    QString remote;      // The address that was left alone for not being local.
+    QString context;
+    QStringList arguments; // What every call after this one starts with.
+};
+void findCluster(QObject *context, const QString &kubectl, bool localOnly, std::function<void(const KubeTarget &)> done);
+
+// Checks, without contacting it, that docker leads to a socket on this machine,
+// and holds every docker started after to that socket. Calls back with the
+// address when it is somewhere else.
+void keepDockerLocal(QObject *context, const QString &docker, std::function<void(const QString &remote)> done);
+
 // Has the kernel stop a long-running child when this program dies, however it does.
 class QProcess;
 void dieWithParent(QProcess *process);

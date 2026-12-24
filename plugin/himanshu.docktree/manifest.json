@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "himanshu.docktree",
   "name": "Docktree",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "himanshu",
   "description": "Docker containers and Kubernetes pods in the bar, with what uses the most memory",
   "kinds": ["bar-widget"],

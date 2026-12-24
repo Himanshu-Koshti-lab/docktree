@@ -45,7 +45,10 @@ rolled = os.environ.get("DOCKTREE_FAKE_ROLLOUT")
 if rolled and os.path.exists(rolled):
     pods[0] = ("shop", "checkout-8d1e2f-n3wer") + pods[0][2:]
 
-if "port-forward" in args:
+if "wait" in args:
+    while not (rolled and os.path.exists(rolled) and args[-2].endswith("x2kvp")):
+        time.sleep(0.05)
+elif "port-forward" in args:
     target, pair = args[-2:]
     local, remote = pair.split(":")
     if target.split("/")[1] not in [p[1] for p in pods] or remote == "1":

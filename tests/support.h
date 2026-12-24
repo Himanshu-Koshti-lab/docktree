@@ -28,6 +28,11 @@
 
 namespace {
 
+// A runtime folder of their own, so no test sees or stops the user's forwards.
+// It goes when the program ends, which stops any a failed test left behind.
+const QTemporaryDir runtimeFolder;
+[[maybe_unused]] const bool isolated = qputenv("XDG_RUNTIME_DIR", runtimeFolder.path().toUtf8());
+
 [[maybe_unused]] bool write(const QString &path, const QByteArray &contents) {
     QFile file(path);
     return file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size();

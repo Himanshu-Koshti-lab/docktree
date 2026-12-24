@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(docktree VERSION 0.3.0 LANGUAGES CXX)
+project(docktree VERSION 0.3.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -30,6 +30,7 @@ enable_testing()
 foreach(name docktree_tests backend_tests forward_tests window_tests)
   add_executable(${name} tests/${name}.cpp src/resources.qrc)
   target_link_libraries(${name} PRIVATE docktree_core Qt6::Test)
+  add_dependencies(${name} docktree) # A forward is kept by the program itself.
   add_test(NAME ${name} COMMAND ${name})
   set_tests_properties(${name} PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 endforeach()

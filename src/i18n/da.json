@@ -68,7 +68,7 @@
   "Not from here: its node runs it from a file": "Ikke herfra: dens node kører den fra en fil",
   "Nothing": "Intet",
   "Nothing to clean up": "Intet at rydde op i",
-  "Only this machine can reach it. It stops when Docktree closes.": "Kun denne maskine kan nå den. Den stopper, når Docktree lukkes.",
+  "Only this machine can reach it. It goes on when Docktree closes, until you stop it.": "Kun denne maskine kan nå den. Den fortsætter, når Docktree lukkes, indtil du stopper den.",
   "Open": "Åbn",
   "Open the group": "Åbn gruppen",
   "Pod": "Pod",

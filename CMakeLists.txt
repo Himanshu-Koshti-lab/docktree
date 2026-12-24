@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(docktree VERSION 0.2.0 LANGUAGES CXX)
+project(docktree VERSION 0.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -41,5 +41,3 @@ install(TARGETS docktree RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES share/docktree.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES share/docktree.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
 install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/docktree)
-# The bar widget; README.md says how to put it on the bar.
-install(DIRECTORY plugin/himanshu.docktree DESTINATION ${CMAKE_INSTALL_DATADIR}/docktree/plugin)

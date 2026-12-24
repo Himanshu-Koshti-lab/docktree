@@ -7,18 +7,22 @@
 #include <QTextStream>
 
 #include <cstdio>
+#include <functional>
 
+#include "command.h"
 #include "status.h"
 
 static const char *const usage =
     "docktree: a treemap of what your Docker containers and Kubernetes pods use\n"
     "\n"
     "usage: docktree                    open the window\n"
-    "       docktree status [--json]    print what is running and what uses the most memory\n"
-    "       docktree watch              print a JSON line now and whenever a container or pod changes\n"
+    "       docktree status [--local] [--json]\n"
+    "                                   print what is running and what uses the most memory\n"
+    "       docktree watch [--local]    print a JSON line now and whenever a container or pod changes\n"
     "       docktree --help | --version\n"
     "\n"
-    "Reads the current docker and kubectl contexts. status exits 1 when neither answers.\n";
+    "Reads the current docker and kubectl contexts. --local leaves them alone unless they\n"
+    "are on this machine: a local Docker socket, and a cluster at a loopback address. status exits 1 when neither answers.\n";
 
 bool isCommand(const QStringList &arguments) { return !arguments.isEmpty(); }
 
@@ -32,7 +36,7 @@ static void print(const QJsonObject &object) {
 static void printSide(QTextStream &out, const QString &title, const QJsonObject &side) {
     const QString error = side.value("error").toString();
     if (!error.isEmpty() && error != "stats") {
-        out << title << ": " << (error == "missing" ? "not installed" : error == "context" ? "no context" : "not answering")
+        out << title << ": " << (error == "missing" ? "not installed" : error == "context" ? "no context" : error == "remote" ? "not local, left alone:" : "not answering")
             << ' ' << side.value("detail").toString() << '\n';
         return;
     }
@@ -58,13 +62,22 @@ int runCli(int argc, char *argv[]) {
         std::puts("docktree " DOCKTREE_VERSION);
         return 0;
     }
-    if (command == "watch" && arguments.size() == 1) {
+    QStringList options = arguments.mid(1);
+    const bool local = options.removeAll("--local") > 0;
+    // Docker is settled first, since what follows is held to its socket.
+    auto afterDocker = [&](std::function<void(const QString &)> start) {
+        if (local)
+            keepDockerLocal(&app, "docker", start);
+        else
+            start({});
+    };
+    if (command == "watch" && options.isEmpty()) {
         Watcher watcher;
         QObject::connect(&watcher, &Watcher::changed, &app, [&watcher] { print(watcher.json()); });
-        watcher.start();
+        afterDocker([&](const QString &remote) { watcher.start(local, remote); });
         return app.exec();
     }
-    if (command == "status" && (arguments.size() == 1 || arguments.mid(1) == QStringList{"--json"})) {
+    if (command == "status" && (options.isEmpty() || options == QStringList{"--json"})) {
         Collector collector;
         int left = 2, code = 0;
         auto done = [&] {
@@ -73,7 +86,7 @@ int runCli(int argc, char *argv[]) {
             const QJsonObject status = statusJson(collector);
             auto failed = [](const Collector::Problem &p) { return !p.code.isEmpty() && p.code != "stats"; };
             code = failed(collector.useProblem) && failed(collector.podsProblem) ? 1 : 0;
-            if (arguments.size() > 1) {
+            if (!options.isEmpty()) {
                 print(status);
             } else {
                 QTextStream out(stdout);
@@ -84,8 +97,12 @@ int runCli(int argc, char *argv[]) {
         };
         QObject::connect(&collector, &Collector::useChanged, &app, done);
         QObject::connect(&collector, &Collector::podsChanged, &app, done);
-        collector.refreshUse();
-        collector.refreshPods();
+        collector.localOnly = local;
+        afterDocker([&](const QString &remote) {
+            collector.dockerRemote = remote;
+            collector.refreshUse();
+            collector.refreshPods();
+        });
         return app.exec();
     }
     std::fputs(usage, stderr);

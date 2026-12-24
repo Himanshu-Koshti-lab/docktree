@@ -1,7 +1,12 @@
 #include "command.h"
 
+#include <QHostAddress>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QProcess>
 #include <QTimer>
+#include <QUrl>
 
 #include <csignal>
 #include <memory>
@@ -58,5 +63,58 @@ void findKindKubectl(QObject *context, const QString &docker,
             done({}, {});
         else
             done({"exec", node, "kubectl", "--kubeconfig", "/etc/kubernetes/admin.conf"}, cluster);
+    });
+}
+
+void findCluster(QObject *context, const QString &kubectl, bool localOnly, std::function<void(const KubeTarget &)> done) {
+    runCommand(context, kubectl, {"config", "current-context"}, [=](const Result &current) {
+        KubeTarget target;
+        target.started = current.started;
+        if (!current.ok()) {
+            target.error = current.error.isEmpty() ? "kubectl" : current.error;
+            done(target);
+            return;
+        }
+        // The context is pinned for every call after, so a switch halfway
+        // can't mix two clusters, and a delete goes where the pod was seen.
+        target.context = QString::fromUtf8(current.out).trimmed();
+        target.arguments = {"--context", target.context};
+        if (!localOnly) {
+            done(target);
+            return;
+        }
+        // Reads the file only; nothing is contacted and no helper is run.
+        runCommand(context, kubectl, {"--context", target.context, "config", "view", "--minify", "--output", "json"},
+                   [target, done](const Result &view) mutable {
+            const QJsonObject config = QJsonDocument::fromJson(view.out).object();
+            const QJsonObject cluster = config.value("clusters").toArray().first().toObject().value("cluster").toObject();
+            const QJsonObject user = config.value("users").toArray().first().toObject().value("user").toObject();
+            const QString server = cluster.value("server").toString();
+            const bool local = view.ok() && QHostAddress(QUrl(server).host()).isLoopback() && !cluster.contains("proxy-url")
+                && !user.contains("exec") && !user.contains("auth-provider");
+            // The address that was checked is the one that is used, whatever
+            // the file says by then.
+            if (local)
+                target.arguments << "--server" << server;
+            else
+                target.remote = server.isEmpty() ? target.context : server;
+            done(target);
+        });
+    });
+}
+
+void keepDockerLocal(QObject *context, const QString &docker, std::function<void(const QString &)> done) {
+    // Names the current context's address, or DOCKER_HOST, and contacts neither.
+    runCommand(context, docker, {"context", "inspect", "--format", "{{.Endpoints.docker.Host}}"}, [done](const Result &r) {
+        const QString host = QString::fromUtf8(r.out).trimmed();
+        if (!r.started) {
+            done({}); // Not installed, which is found out and said later.
+        } else if (r.ok() && host.startsWith("unix://")) {
+            qunsetenv("DOCKER_CONTEXT");
+            qputenv("DOCKER_HOST", host.toUtf8());
+            done({});
+        } else {
+            done(host.isEmpty() ? r.error.isEmpty() ? "docker" : r.error : host);
+        }
     });
 }

@@ -120,6 +120,25 @@ private slots:
         QCOMPARE(translator.translate("Main", "%n files", nullptr, 21), QString("%n files"));
     }
 
+    void theBarWidgetShowsNamesAsPlainText() {
+        // Names come from images and clusters. A plain Text would take markup
+        // in one for its own, so PlainText.qml is the only file that has one.
+        const QString folder = QFileInfo(QFINDTESTDATA("../plugin/BarWidget.qml")).absolutePath();
+        static const QRegularExpression rich("(?m)^\\s*(?:delegate: )?Text\\s*\\{");
+        for (const QFileInfo &info : QDir(folder).entryInfoList({"*.qml"}, QDir::Files)) {
+            QFile file(info.filePath());
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            const QString code = QString::fromUtf8(file.readAll());
+            if (info.fileName() == "PlainText.qml")
+                QVERIFY(code.contains("textFormat: Text.PlainText"));
+            else
+                QVERIFY2(!rich.match(code).hasMatch(), qPrintable(info.fileName()));
+        }
+        // Its catalogs have the same strings, and the manifest the app's version.
+        QCOMPARE(readCatalog(folder + "/i18n/da.json").keys(), readCatalog(folder + "/i18n/en.json").keys());
+        QCOMPARE(readCatalog(folder + "/../manifest.json").value("version").toString(), QString(DOCKTREE_VERSION));
+    }
+
     void englishCatalogListsEveryString() {
         // en.json is what translators work from: every text the sources
         // translate is in it, as itself or, when counted, as its English

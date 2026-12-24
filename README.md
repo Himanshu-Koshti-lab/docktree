@@ -75,20 +75,61 @@ its control-plane container. They are info only: no forwards, logs or removing.
 
 ## Install
 
+Docktree is an app and a bar widget that shows what the app finds. Everything the
+build needs is part of Omarchy.
+
+**The app**, in a folder of your choice:
+
 ```sh
+git clone https://github.com/Himanshu-Koshti-lab/docktree
+cd docktree
 bin/build
 cmake --install build --prefix ~/.local
 ```
 
-That puts Docktree in the app launcher. For the bar widget:
+That puts Docktree in the app launcher and `docktree` in `~/.local/bin`.
+
+**The bar widget**:
 
 ```sh
-cp -r ~/.local/share/docktree/plugin/himanshu.docktree ~/.config/omarchy/plugins/
-omarchy-shell shell reloadPlugins
-omarchy bar put himanshu.docktree --section right
+omarchy plugin add https://github.com/Himanshu-Koshti-lab/docktree.git --enable
 ```
 
-Left click opens its card, right click opens Docktree.
+Left click opens its card, right click opens Docktree. Without the app the widget
+says so and links here; it never installs anything itself.
+
+### Update
+
+`git pull` in the app's folder and run its last two commands again, then
+`omarchy plugin update himanshu.docktree`. Update the app first: the widget needs
+one at least as new as itself.
+
+### Remove
+
+```sh
+omarchy plugin remove himanshu.docktree
+xargs rm < build/install_manifest.txt    # in the app's folder
+```
+
+Neither keeps settings or data anywhere else.
+
+## What it needs and what it contacts
+
+- **To build**: a C++ compiler, CMake, and Qt 6 (base, declarative, svg, wayland).
+- **To show anything**: `docker`, `kubectl` or both, set up for your user. It never
+  asks for root, and never installs or downloads anything.
+- **The bar widget asks this machine only.** It starts with your desktop, so by
+  default it talks to Docker only through a local socket, and to a cluster only at
+  a loopback address such as `127.0.0.1`, with no proxy or login helper in the
+  kubeconfig. That covers kind and other clusters that run on this machine.
+  Anything else is not contacted, and the card says so.
+- To have the bar follow a remote Docker or cluster too:
+  `omarchy bar set himanshu.docktree remote true --json`. It then uses the current
+  `docker` and `kubectl` contexts, whatever they lead to, for as long as the bar runs.
+- **The app's window** uses the current `docker` and `kubectl` contexts, as those
+  commands do themselves. It changes something only when you ask it to.
+- The widget only reads. It never stops, starts or removes anything.
+- Nothing is sent anywhere else.
 
 ## Without a window
 
@@ -96,6 +137,8 @@ Left click opens its card, right click opens Docktree.
 docktree status [--json]   # what is running and what uses the most memory
 docktree watch             # a JSON line now and whenever something changes
 ```
+
+With `--local`, both leave alone what isn't on this machine.
 
 ## What it measures
 

@@ -1,5 +1,7 @@
 #include "support.h"
 
+#include "command.h"
+
 class BackendTests : public QObject {
     Q_OBJECT
 
@@ -211,6 +213,74 @@ private slots:
         QCOMPARE(calls(log, "docker start"), QStringList{"docker start " + container(8).mid(2)});
     }
 
+    void localOnlyLeavesOtherClustersAlone_data() {
+        QTest::addColumn<QByteArray>("config");
+        QTest::addColumn<bool>("local");
+        auto config = [](const QString &server, const QString &clusterKey = {}, const QString &userKey = {}) {
+            QJsonObject cluster{{"server", server}}, user;
+            if (!clusterKey.isEmpty())
+                cluster[clusterKey] = "x";
+            if (!userKey.isEmpty())
+                user[userKey] = QJsonObject{{"command", "x"}};
+            return QJsonDocument(QJsonObject{{"clusters", QJsonArray{QJsonObject{{"cluster", cluster}}}},
+                                             {"users", QJsonArray{QJsonObject{{"user", user}}}}}).toJson(QJsonDocument::Compact);
+        };
+        QTest::newRow("loopback") << config("https://127.0.0.1:6443") << true;
+        QTest::newRow("loopback v6") << config("https://[::1]:6443") << true;
+        QTest::newRow("remote") << config("https://203.0.113.9:6443") << false;
+        QTest::newRow("a name") << config("https://127.0.0.1.example.com") << false;
+        QTest::newRow("proxy") << config("https://127.0.0.1:6443", "proxy-url") << false;
+        QTest::newRow("login helper") << config("https://127.0.0.1:6443", "", "exec") << false;
+        QTest::newRow("unreadable") << QByteArray("nonsense") << false;
+    }
+    void localOnlyLeavesOtherClustersAlone() {
+        QFETCH(QByteArray, config);
+        QFETCH(bool, local);
+        QTemporaryDir dir;
+        const QString log = dir.filePath("log");
+        qputenv("DOCKTREE_FAKE_LOG", log.toUtf8());
+        qputenv("DOCKTREE_FAKE_CONFIG", config);
+        Collector collector(fake("docker"), fake("kubectl"));
+        collector.localOnly = true;
+        collector.refreshPods();
+        QTRY_VERIFY(collector.podsLoaded);
+        QCOMPARE(collector.podsProblem.code, local ? QString() : QString("remote"));
+        // Left alone means not asked at all; asked, it is at the checked address.
+        QCOMPARE(calls(log, " get ").isEmpty(), !local);
+        for (const QString &call : calls(log, " get "))
+            QVERIFY2(call.contains("--server https://"), qPrintable(call));
+
+        Watcher watcher(fake("docker"), fake("kubectl"));
+        watcher.start(true);
+        QTRY_VERIFY(!watcher.json()["pods"].toObject().isEmpty());
+        QCOMPARE(watcher.json()["pods"].toObject()["error"].toString(), local ? QString() : QString("remote"));
+    }
+
+    void localOnlyHoldsDockerToItsSocket() {
+        QTemporaryDir dir;
+        const QString log = dir.filePath("log");
+        qputenv("DOCKTREE_FAKE_LOG", log.toUtf8());
+        qputenv("DOCKER_HOST", "tcp://203.0.113.9:2375");
+        QString remote = "waiting";
+        keepDockerLocal(this, fake("docker"), [&](const QString &r) { remote = r; });
+        QTRY_COMPARE(remote, QString("tcp://203.0.113.9:2375"));
+        Collector collector(fake("docker"), "/nowhere/kubectl");
+        collector.localOnly = true;
+        collector.dockerRemote = remote;
+        collector.refreshUse();
+        collector.refreshPods();
+        QTRY_VERIFY(collector.podsLoaded && collector.useLoaded);
+        QCOMPARE(collector.useProblem.code, QString("remote"));
+        // Nor is it asked for a kind cluster to read through.
+        QCOMPARE(calls(log, "docker"), QStringList{"docker context inspect --format {{.Endpoints.docker.Host}}"});
+
+        qunsetenv("DOCKER_HOST");
+        keepDockerLocal(this, fake("docker"), [&](const QString &r) { remote = r; });
+        QTRY_COMPARE(remote, QString());
+        QCOMPARE(qgetenv("DOCKER_HOST"), QByteArray("unix:///var/run/docker.sock"));
+        qunsetenv("DOCKER_HOST");
+    }
+
     void missingProgramsAreSaid() {
         Backend backend("/nowhere/docker", "/nowhere/kubectl"); // No kind node to read through either.
         backend.refresh();
@@ -237,6 +307,8 @@ private slots:
     void cleanup() {
         qunsetenv("DOCKTREE_FAKE_LOG");
         qunsetenv("DOCKTREE_FAKE_FAIL");
+        qunsetenv("DOCKTREE_FAKE_CONFIG");
+        qunsetenv("DOCKER_HOST");
     }
 };
 

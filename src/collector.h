@@ -14,7 +14,8 @@ class Collector : public QObject {
 
 public:
     // What went wrong, as a code the window words in the user's language:
-    // "missing", "context", "failed" or "stats", with the program's own message.
+    // "missing", "context", "failed", "stats" or, when only this machine
+    // may be asked, "remote", with the program's own message.
     struct Problem {
         QString code, detail;
     };
@@ -36,6 +37,11 @@ public:
     // good for looking, not for doing.
     bool podsReadOnly = false;
     QJsonObject services;
+
+    // Asks only what runs on this machine. The bar widget starts by itself, so
+    // it has no business with a cluster far away unless it was told to.
+    bool localOnly = false;
+    QString dockerRemote; // Docker's address, when it was left alone for that.
 
     const QString &docker() const { return m_docker; }
     const QString &kubectl() const { return m_kubectl; }

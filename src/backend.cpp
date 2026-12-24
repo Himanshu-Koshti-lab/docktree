@@ -17,19 +17,27 @@ Backend::Backend(QString docker, QString kubectl, QObject *parent)
     connect(&m_collector, &Collector::diskChanged, this, &Backend::dataChanged);
     connect(&m_collector, &Collector::podsChanged, this, &Backend::dataChanged);
     connect(&m_collector, &Collector::podsChanged, this, [this] {
-        if (m_collector.podsProblem.code.isEmpty() || m_collector.podsProblem.code == "stats")
-            m_forwarder.podsSeen(m_collector.context, m_collector.pods);
-        m_outside = m_collector.podsReadOnly ? QList<OutsideForward>() : OutsideForward::running(m_forwarder.processes());
+        m_forwarder.reload();
+        m_outside = m_collector.podsReadOnly ? QList<OutsideForward>() : OutsideForward::running();
         if (std::any_of(m_outside.begin(), m_outside.end(), [](const OutsideForward &f) { return f.kind == "service"; }))
             m_collector.refreshServices();
         updateForwards();
     });
     connect(&m_collector, &Collector::servicesChanged, this, &Backend::updateForwards);
-    connect(&m_forwarder, &Forwarder::changed, this, &Backend::updateForwards);
-    connect(&m_forwarder, &Forwarder::podsWanted, this, [this] { m_collector.refreshPods(); });
+    connect(&m_forwarder, &Forwarder::changed, this, [this] {
+        updateForwards();
+        // One that moved on to a new pod knows of it before the map does.
+        for (const Forward &f : m_forwarder.list())
+            if (m_collector.podsLoaded && f.context == m_collector.context && !m_collector.pods.find("p:" + f.space + '/' + f.pod)) {
+                m_collector.refreshPods();
+                break;
+            }
+    });
     connect(&m_forwarder, &Forwarder::failed, this, [this](const QString &name, const QString &error) {
         m_failures << QVariantMap{{"name", name}, {"id", ""}, {"error", error}};
     });
+    // What an earlier window left running.
+    m_forwarder.reload();
     // Neither docker nor a kubelet announces what a container uses, so this
     // one thing is asked for on a timer, and only while the window is in front.
     m_timer->setInterval(5000);
@@ -567,15 +575,22 @@ void Backend::forward(const QString &id, int remote, int local) {
 
 void Backend::updateForwards() {
     m_forwards.clear();
-    for (const Forwarder::Forward &f : m_forwarder.list())
-        m_forwards << QVariantMap{{"id", f.id}, {"podId", "p:" + f.space + '/' + f.pod}, {"pod", f.pod}, {"own", true},
+    QList<int> own;
+    for (const Forward &f : m_forwarder.list()) {
+        own << f.local;
+        // Another cluster can have a pod of the same name.
+        const QString pod = f.context == m_collector.context ? "p:" + f.space + '/' + f.pod : QString();
+        m_forwards << QVariantMap{{"id", f.id}, {"podId", pod}, {"pod", f.pod}, {"own", true},
                                   {"remote", f.remote}, {"local", f.local}, {"state", f.state}, {"via", ""}};
+    }
     const Node &pods = m_collector.pods;
     for (const OutsideForward &f : std::as_const(m_outside)) {
         // One that names no context took the current one.
         if (!f.context.isEmpty() && f.context != m_collector.context)
             continue;
         for (const auto &[local, remote] : f.ports) {
+            if (own.contains(local)) // The kubectl of one of our own.
+                continue;
             QList<QPair<const Node *, int>> ends;
             const Node *space = pods.find("n:" + f.space);
             if (f.kind == "service")

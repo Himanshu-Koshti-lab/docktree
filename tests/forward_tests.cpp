@@ -33,12 +33,12 @@ private slots:
 
     void outsideForwardsAreFoundAmongProcesses() {
         QTemporaryDir proc;
-        for (const char *pid : {"41", "42", "self"})
+        for (const char *pid : {"41", "self"})
             QVERIFY(QDir(proc.path()).mkpath(pid));
         const QByteArray command = QByteArray("kubectl -n shop port-forward svc/checkout 8196:80 ").replace(' ', '\0');
-        for (const char *pid : {"41", "42", "self"})
+        for (const char *pid : {"41", "self"})
             QVERIFY(write(proc.filePath(pid) + "/cmdline", command));
-        const auto found = OutsideForward::running({42}, proc.path());
+        const auto found = OutsideForward::running(proc.path());
         QCOMPARE(found.size(), 1);
         QCOMPARE(found.first().ports.first(), qMakePair(8196, QString("80")));
     }
@@ -93,6 +93,59 @@ private slots:
         backend.stopForward(own()["id"].toString());
         QVERIFY(own().isEmpty());
         QVERIFY(backend.failures().isEmpty());
+    }
+
+    void aForwardOutlivesTheWindow() {
+        const QString id = "p:shop/checkout-7c9f5d-x2kvp";
+        const int local = Forwarder::suggest(18080);
+        qint64 keeper = 0;
+        {
+            Backend backend(fake("docker"), fake("kubectl"));
+            backend.setScope("pods");
+            QTRY_VERIFY(backend.loaded());
+            backend.forward(id, 8080, local);
+            QTRY_VERIFY(!backend.forwards().isEmpty() && backend.forwards().first().toMap()["state"] == "active");
+            keeper = Forward::load(backend.forwards().first().toMap()["id"].toString())->keeper;
+        }
+        // One that has ended can stay in /proc, without its command line, where
+        // nobody collects orphans, as in a container.
+        auto runs = [&] {
+            QFile command(QString("/proc/%1/cmdline").arg(keeper));
+            return command.open(QIODevice::ReadOnly) && !command.readAll().isEmpty();
+        };
+        QVERIFY(keeper > 0);
+        QTest::qWait(300);
+        QVERIFY(runs());
+
+        // The next window has it as its own, once, and can stop it.
+        Backend backend(fake("docker"), fake("kubectl"));
+        backend.setScope("pods");
+        QTRY_VERIFY(backend.loaded());
+        backend.select(id);
+        QCOMPARE(backend.forwards().size(), 1);
+        const QVariantMap forward = backend.forwards().first().toMap();
+        QVERIFY(forward["own"].toBool());
+        QCOMPARE(forward["podId"].toString(), id);
+        QCOMPARE(backend.selected()["ports"].toList()[0].toMap()["local"].toInt(), local);
+        backend.stopForward(forward["id"].toString());
+        QVERIFY(backend.forwards().isEmpty());
+        QTRY_VERIFY(!runs());
+    }
+
+    void aForwardWhoseKeeperDiedIsForgotten() {
+        Forward dead;
+        dead.id = "1-1";
+        dead.kubectl = "kubectl";
+        dead.pod = "x";
+        dead.remote = dead.local = 1;
+        dead.state = "active";
+        dead.keeper = QCoreApplication::applicationPid(); // Somebody else's by now.
+        QDir().mkpath(Forward::folder());
+        QVERIFY(dead.save());
+        Forwarder forwarder("kubectl");
+        forwarder.reload();
+        QVERIFY(forwarder.list().isEmpty());
+        QVERIFY(!QFile::exists(Forward::path(dead.id)));
     }
 
     void aForwardThatNeverWorkedIsReported() {

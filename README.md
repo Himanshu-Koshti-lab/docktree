@@ -40,7 +40,8 @@ and **Stop**, and the pod's tile shows the port.
 - It listens on `127.0.0.1` only, so nothing else on the network can reach it.
 - When a Deployment replaces the pod, the forward moves to the new one and keeps
   its local port. It waits two minutes for that before giving up.
-- All of Docktree's forwards stop when its window closes.
+- It goes on when Docktree's window closes. Open Docktree again to see it and
+  **Stop** it; logging out stops it too.
 - Forwards started elsewhere, to a pod, Service, Deployment or StatefulSet, are
   shown but not stopped from here. A Service with several pods shows on each,
   since kubectl doesn't say which one it picked.

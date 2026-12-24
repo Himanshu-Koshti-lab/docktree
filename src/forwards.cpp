@@ -1,12 +1,24 @@
 #include "forwards.h"
 
+#include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QHash>
 #include <QHostAddress>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QProcess>
+#include <QSaveFile>
+#include <QStandardPaths>
 #include <QTcpServer>
+#include <QTimer>
+
+#include <algorithm>
 
 #include "command.h"
+#include "parse.h"
 
 std::optional<OutsideForward> OutsideForward::parse(const QStringList &command) {
     if (command.isEmpty() || command.first().section('/', -1) != "kubectl" || !command.contains("port-forward"))
@@ -60,11 +72,12 @@ std::optional<OutsideForward> OutsideForward::parse(const QStringList &command) 
     return found;
 }
 
-QList<OutsideForward> OutsideForward::running(const QList<qint64> &own, const QString &proc) {
+QList<OutsideForward> OutsideForward::running(const QString &proc) {
     QList<OutsideForward> found;
     for (const QString &pid : QDir(proc).entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
         bool number = false;
-        if (own.contains(pid.toLongLong(&number)) || !number)
+        pid.toLongLong(&number);
+        if (!number)
             continue;
         QFile file(proc + '/' + pid + "/cmdline");
         if (!file.open(QIODevice::ReadOnly))
@@ -79,15 +92,175 @@ QList<OutsideForward> OutsideForward::running(const QList<qint64> &own, const QS
     return found;
 }
 
-Forwarder::Forwarder(QString kubectl, QObject *parent) : QObject(parent), m_kubectl(std::move(kubectl)) {
-    // Runs only while a forward waits for its pod.
-    m_retry.setInterval(2000);
-    connect(&m_retry, &QTimer::timeout, this, &Forwarder::podsWanted);
+bool Forward::operator==(const Forward &o) const {
+    return id == o.id && context == o.context && space == o.space && pod == o.pod && remote == o.remote && local == o.local
+        && state == o.state;
 }
 
-Forwarder::~Forwarder() {
-    for (Forward &forward : m_forwards)
-        drop(forward);
+QString Forward::folder() { return QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation) + "/docktree"; }
+
+QString Forward::path(const QString &id) { return folder() + '/' + id + ".json"; }
+
+std::optional<Forward> Forward::load(const QString &id) {
+    QFile file(path(id));
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    const QJsonObject o = QJsonDocument::fromJson(file.readAll()).object();
+    Forward f;
+    f.id = id;
+    f.kubectl = o.value("kubectl").toString();
+    f.context = o.value("context").toString();
+    f.space = o.value("space").toString();
+    f.pod = o.value("pod").toString();
+    f.workload = o.value("workload").toString();
+    f.remote = o.value("remote").toInt();
+    f.local = o.value("local").toInt();
+    f.state = o.value("state").toString();
+    f.error = o.value("error").toString();
+    f.keeper = o.value("keeper").toInteger();
+    if (f.kubectl.isEmpty() || f.pod.isEmpty() || f.remote < 1 || f.local < 1)
+        return {};
+    return f;
+}
+
+bool Forward::save() const {
+    const QJsonObject o{{"kubectl", kubectl}, {"context", context}, {"space", space},   {"pod", pod},     {"workload", workload},
+                        {"remote", remote},   {"local", local},     {"state", state},   {"error", error}, {"keeper", keeper}};
+    QSaveFile file(path(id));
+    file.setDirectWriteFallback(false);
+    return file.open(QIODevice::WriteOnly) && file.write(QJsonDocument(o).toJson(QJsonDocument::Compact)) > 0 && file.commit();
+}
+
+Keeper::Keeper(const Forward &forward, QObject *parent) : QObject(parent), m_forward(forward) {
+    m_forward.keeper = QCoreApplication::applicationPid();
+    // Taking the file away is how a forward is stopped. The runtime folder
+    // goes when the user logs out, and the forward with it.
+    m_watcher.addPath(Forward::folder());
+    connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, [this] {
+        if (!QFile::exists(Forward::path(m_forward.id)))
+            emit done();
+    });
+}
+
+Keeper::~Keeper() { drop(); }
+
+void Keeper::start() {
+    say("starting");
+    run();
+}
+
+QStringList Keeper::arguments(const QStringList &rest) const {
+    return QStringList{"--context", m_forward.context, "--namespace", m_forward.space} + rest;
+}
+
+void Keeper::say(const QString &state) {
+    m_forward.state = state;
+    // Never written anew once it is gone, or a stopped forward would return.
+    if (!QFile::exists(Forward::path(m_forward.id)) || !m_forward.save())
+        QTimer::singleShot(0, this, &Keeper::done);
+}
+
+void Keeper::fail(const QString &error) {
+    drop();
+    m_forward.error = error;
+    say("failed");
+    QTimer::singleShot(0, this, &Keeper::done);
+}
+
+void Keeper::run() {
+    m_process = new QProcess(this);
+    dieWithParent(m_process);
+    connect(m_process, &QProcess::readyReadStandardOutput, this, [this] {
+        // "Forwarding from 127.0.0.1:8080 -> 80" says it listens; a line for
+        // every connection follows, which is only read to be thrown away.
+        if (!m_process->readAllStandardOutput().contains("Forwarding from") || m_forward.state == "active")
+            return;
+        m_worked = true;
+        m_tries = 0;
+        say("active");
+    });
+    // So does what it says about connections that broke, but for the last of it.
+    connect(m_process, &QProcess::readyReadStandardError, this, [this] {
+        const QString said = QString::fromUtf8(m_process->readAllStandardError()).trimmed();
+        if (!said.isEmpty())
+            m_forward.error = said.section('\n', -1).left(400);
+    });
+    connect(m_process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart)
+            ended("kubectl");
+    });
+    connect(m_process, &QProcess::finished, this, [this] { ended(m_forward.error); });
+    m_forward.error.clear();
+    m_process->start(m_forward.kubectl, arguments({"port-forward", "--address", "127.0.0.1", "pod/" + m_forward.pod,
+                                                   QString("%1:%2").arg(m_forward.local).arg(m_forward.remote)}));
+
+    // The forward itself notices a deleted pod only when it next talks to it.
+    m_gone = new QProcess(this);
+    dieWithParent(m_gone);
+    m_gone->setStandardOutputFile(QProcess::nullDevice());
+    m_gone->setStandardErrorFile(QProcess::nullDevice());
+    connect(m_gone, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
+        if (code == 0 && status == QProcess::NormalExit && m_worked)
+            ended({});
+    });
+    m_gone->start(m_forward.kubectl, arguments({"wait", "--for=delete", "pod/" + m_forward.pod, "--timeout=-1s"}));
+}
+
+void Keeper::drop() {
+    for (QProcess **process : {&m_process, &m_gone}) {
+        if (!*process)
+            continue;
+        (*process)->disconnect(this);
+        (*process)->kill();
+        (*process)->waitForFinished(1000);
+        (*process)->deleteLater();
+        *process = nullptr;
+    }
+}
+
+void Keeper::ended(const QString &error) {
+    drop();
+    if (!m_worked) {
+        fail(error);
+        return;
+    }
+    say("lost");
+    // At once the first time, and then at a pace that leaves the cluster alone.
+    QTimer::singleShot(m_tries == 0 ? 0 : 2000, this, &Keeper::look);
+}
+
+void Keeper::look() {
+    if (++m_tries > 60) {
+        fail("lost connection to pod");
+        return;
+    }
+    runCommand(this, m_forward.kubectl, arguments({"--request-timeout=10s", "get", "pods", "--output", "json"}), [this](const Result &r) {
+        const Node pods = r.ok() ? parse::pods(r.out, {}) : Node();
+        auto ready = [](const Node &n) { return n.kind == "pod" && n.info.value("healthy").toBool(); };
+        // A StatefulSet's pods aren't interchangeable, and come back under
+        // the same name; a Deployment's have a new name and any will do.
+        const Node *next = pods.find("p:" + m_forward.space + '/' + m_forward.pod);
+        if (next && !ready(*next))
+            next = nullptr;
+        if (!next && m_forward.workload.startsWith("ReplicaSet/"))
+            if (const Node *space = pods.find("n:" + m_forward.space))
+                for (const Node &other : space->children)
+                    if (!next && ready(other) && other.info.value("workload") == m_forward.workload)
+                        next = &other;
+        if (!next) {
+            QTimer::singleShot(2000, this, &Keeper::look);
+            return;
+        }
+        m_forward.pod = next->name;
+        say("starting");
+        run();
+    });
+}
+
+Forwarder::Forwarder(QString kubectl, QObject *parent) : QObject(parent), m_kubectl(std::move(kubectl)) {
+    QDir().mkpath(Forward::folder());
+    m_watcher.addPath(Forward::folder());
+    connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, &Forwarder::reload);
 }
 
 bool Forwarder::isFree(int port) {
@@ -104,142 +277,65 @@ int Forwarder::suggest(int remote) {
     return remote;
 }
 
-Forwarder::Forward *Forwarder::find(const QString &id) {
-    for (Forward &forward : m_forwards)
-        if (forward.id == id)
-            return &forward;
-    return nullptr;
-}
-
-QList<qint64> Forwarder::processes() const {
-    QList<qint64> found;
-    for (const Forward &forward : m_forwards)
-        if (forward.process)
-            found << forward.process->processId();
-    return found;
-}
-
 void Forwarder::start(const QString &context, const Node &pod, int remote, int local) {
     Forward forward;
-    forward.id = QString("f%1").arg(++m_next);
+    forward.id = QString("%1-%2").arg(QDateTime::currentMSecsSinceEpoch()).arg(local);
+    forward.kubectl = m_kubectl;
     forward.context = context;
     forward.space = pod.info.value("namespace").toString();
     forward.pod = pod.name;
     forward.workload = pod.info.value("workload").toString();
     forward.remote = remote;
     forward.local = local;
-    m_forwards << forward;
-    run(m_forwards.last());
-    emit changed();
-}
-
-void Forwarder::run(Forward &forward) {
-    const QString id = forward.id;
-    auto *process = new QProcess(this);
-    forward.process = process;
-    dieWithParent(process);
-    connect(process, &QProcess::readyReadStandardOutput, this, [this, id, process] {
-        // "Forwarding from 127.0.0.1:8080 -> 80" says it listens; a line for
-        // every connection follows, which is only read to be thrown away.
-        const bool listening = process->readAllStandardOutput().contains("Forwarding from");
-        Forward *f = find(id);
-        if (!listening || !f || f->state == "active")
-            return;
-        f->state = "active";
-        f->worked = true;
-        f->tries = 0;
-        emit changed();
-    });
-    connect(process, &QProcess::errorOccurred, this, [this, id](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart)
-            ended(id, "kubectl");
-    });
-    connect(process, &QProcess::finished, this, [this, id, process] {
-        ended(id, QString::fromUtf8(process->readAllStandardError()).trimmed().section('\n', -1).left(400));
-    });
-    process->start(m_kubectl, {"--context", forward.context, "--namespace", forward.space, "port-forward", "--address",
-                               "127.0.0.1", "pod/" + forward.pod, QString("%1:%2").arg(forward.local).arg(forward.remote)});
-}
-
-void Forwarder::drop(Forward &forward) {
-    if (!forward.process)
-        return;
-    forward.process->disconnect(this);
-    forward.process->kill();
-    forward.process->waitForFinished(1000);
-    forward.process->deleteLater();
-    forward.process = nullptr;
-}
-
-void Forwarder::ended(const QString &id, const QString &error) {
-    Forward *forward = find(id);
-    if (!forward)
-        return;
-    drop(*forward);
-    if (!forward->worked) {
-        const QString name = QString("%1:%2").arg(forward->pod).arg(forward->remote);
-        m_forwards.removeIf([&](const Forward &f) { return f.id == id; });
-        emit failed(name, error);
+    // A process of its own, so it outlives this one. The tests' programs are
+    // beside docktree too.
+    QProcess keeper;
+    keeper.setProgram(QCoreApplication::applicationDirPath() + "/docktree");
+    keeper.setArguments({"forward", forward.id});
+    keeper.setWorkingDirectory("/");
+    keeper.setStandardInputFile(QProcess::nullDevice());
+    keeper.setStandardOutputFile(QProcess::nullDevice());
+    keeper.setStandardErrorFile(QProcess::nullDevice());
+    if (!forward.save() || !keeper.startDetached()) {
+        QFile::remove(Forward::path(forward.id));
+        emit failed(forward.name(), "docktree");
         emit changed();
         return;
     }
-    forward->state = "lost";
-    m_retry.start();
-    emit changed();
+    reload();
 }
 
 void Forwarder::stop(const QString &id) {
-    if (Forward *forward = find(id))
-        drop(*forward);
-    m_forwards.removeIf([&](const Forward &f) { return f.id == id; });
-    emit changed();
+    if (std::any_of(m_forwards.begin(), m_forwards.end(), [&](const Forward &f) { return f.id == id; }))
+        QFile::remove(Forward::path(id));
+    reload();
 }
 
-void Forwarder::podsSeen(const QString &context, const Node &pods) {
+// Whether the process that keeps it is there; one that was killed can't say.
+static bool isKept(const Forward &forward) {
+    if (forward.keeper == 0) // Hasn't begun yet.
+        return QFileInfo(Forward::path(forward.id)).lastModified().secsTo(QDateTime::currentDateTime()) < 10;
+    QFile command(QString("/proc/%1/cmdline").arg(forward.keeper));
+    return command.open(QIODevice::ReadOnly) && command.readAll().split('\0').contains(forward.id.toUtf8());
+}
+
+void Forwarder::reload() {
+    QList<Forward> now;
     bool news = false;
-    QStringList gone;
-    for (Forward &forward : m_forwards) {
-        const bool here = forward.context == context;
-        const Node *pod = here ? pods.find("p:" + forward.space + '/' + forward.pod) : nullptr;
-        // kubectl notices a deleted pod only when it next talks to it.
-        if (forward.state == "active" && here && !pod) {
-            drop(forward);
-            forward.state = "lost";
-            news = true;
-        }
-        if (forward.state != "lost")
+    for (const QFileInfo &file : QDir(Forward::folder()).entryInfoList({"*.json"}, QDir::Files, QDir::Name)) {
+        const auto forward = Forward::load(file.completeBaseName());
+        if (forward && forward->state != "failed" && isKept(*forward)) {
+            now << *forward;
             continue;
-        auto ready = [](const Node &n) { return n.kind == "pod" && n.info.value("healthy").toBool(); };
-        // A StatefulSet's pods aren't interchangeable, and come back under
-        // the same name; a Deployment's have a new name and any will do.
-        const Node *next = pod && ready(*pod) ? pod : nullptr;
-        if (!next && here && forward.workload.startsWith("ReplicaSet/"))
-            if (const Node *space = pods.find("n:" + forward.space))
-                for (const Node &other : space->children)
-                    if (!next && ready(other) && other.info.value("workload") == forward.workload)
-                        next = &other;
-        if (next) {
-            forward.pod = next->name;
-            forward.state = "starting";
-            ++forward.tries;
-            run(forward);
+        }
+        QFile::remove(file.filePath());
+        if (forward && forward->state == "failed") {
+            emit failed(forward->name(), forward->error);
             news = true;
-        } else if (++forward.tries > 60) {
-            gone << forward.id;
         }
     }
-    for (const QString &id : std::as_const(gone)) {
-        const Forward *forward = find(id);
-        const QString name = QString("%1:%2").arg(forward->pod).arg(forward->remote);
-        m_forwards.removeIf([&](const Forward &f) { return f.id == id; });
-        emit failed(name, "lost connection to pod");
-        news = true;
-    }
-    const bool waiting = std::any_of(m_forwards.begin(), m_forwards.end(), [](const Forward &f) { return f.state == "lost"; });
-    if (waiting && !m_retry.isActive())
-        m_retry.start();
-    else if (!waiting)
-        m_retry.stop();
-    if (news)
-        emit changed();
+    if (now == m_forwards && !news)
+        return;
+    m_forwards = now;
+    emit changed();
 }

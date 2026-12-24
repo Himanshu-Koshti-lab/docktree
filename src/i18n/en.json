@@ -68,7 +68,7 @@
   "Not from here: its node runs it from a file": "Not from here: its node runs it from a file",
   "Nothing": "Nothing",
   "Nothing to clean up": "Nothing to clean up",
-  "Only this machine can reach it. It stops when Docktree closes.": "Only this machine can reach it. It stops when Docktree closes.",
+  "Only this machine can reach it. It goes on when Docktree closes, until you stop it.": "Only this machine can reach it. It goes on when Docktree closes, until you stop it.",
   "Open": "Open",
   "Open the group": "Open the group",
   "Pod": "Pod",

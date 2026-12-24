@@ -10,6 +10,7 @@
 #include <functional>
 
 #include "command.h"
+#include "forwards.h"
 #include "status.h"
 
 static const char *const usage =
@@ -61,6 +62,16 @@ int runCli(int argc, char *argv[]) {
     if (command == "--version") {
         std::puts("docktree " DOCKTREE_VERSION);
         return 0;
+    }
+    // Not for people, so not in the usage: what the window starts for a forward.
+    if (command == "forward" && arguments.size() == 2) {
+        const auto forward = arguments[1].contains('/') ? std::nullopt : Forward::load(arguments[1]);
+        if (!forward)
+            return 1;
+        Keeper keeper(*forward);
+        QObject::connect(&keeper, &Keeper::done, &app, &QCoreApplication::quit, Qt::QueuedConnection);
+        keeper.start();
+        return app.exec();
     }
     QStringList options = arguments.mid(1);
     const bool local = options.removeAll("--local") > 0;

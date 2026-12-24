@@ -76,7 +76,7 @@ AppDialog {
             readonly property bool taken: dialog.ports && !dialog.free && dialog.opened
             color: taken ? dialog.app.bad : dialog.app.muted
             text: taken ? qsTr("Port %1 is in use or not allowed here. Port %2 is free.").arg(dialog.local).arg(backend.suggestPort(dialog.local))
-                        : qsTr("Only this machine can reach it. It stops when Docktree closes.")
+                        : qsTr("Only this machine can reach it. It goes on when Docktree closes, until you stop it.")
         }
         RowLayout {
             Layout.fillWidth: true

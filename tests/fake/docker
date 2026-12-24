@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""A docker that answers with a made-up machine, for the tests and the README's
+screenshot. Every call is appended to $DOCKTREE_FAKE_LOG, and an argument that
+contains $DOCKTREE_FAKE_FAIL makes the call fail."""
+import json
+import os
+import sys
+import time
+
+args = sys.argv[1:]
+log = os.environ.get("DOCKTREE_FAKE_LOG")
+if log:
+    with open(log, "a") as f:
+        f.write("docker " + " ".join(args) + "\n")
+fail = os.environ.get("DOCKTREE_FAKE_FAIL")
+if fail and any(fail in a for a in args):
+    sys.exit("Error response from daemon: " + fail + " is in use")
+
+# name, image, state, status, project, kind cluster, memory, cpu, own layer
+containers = [
+    ("shop-api", "shop/api:3.2.0", "running", "Up 3 hours (healthy)", "shop", "", "612.4MiB", "14.20%", "18.2MB"),
+    ("shop-db", "postgres:17-alpine", "running", "Up 3 hours", "shop", "", "428MiB", "3.10%", "63B"),
+    ("shop-search", "opensearch:3.1", "running", "Up 3 hours", "shop", "", "1.42GiB", "22.75%", "4.1MB"),
+    ("shop-worker", "shop/worker:3.2.0", "running", "Up 9 minutes (unhealthy)", "shop", "", "204MiB", "0.40%", "2.2MB"),
+    ("blog-web", "blog:latest", "running", "Up 2 days", "blog", "", "164MiB", "0.90%", "1.1MB"),
+    ("blog-cache", "redis:8", "running", "Up 2 days", "blog", "", "48MiB", "0.30%", "0B"),
+    ("demo-control-plane", "kindest/node:v1.37.0", "running", "Up 5 hours", "", "demo", "1.1GiB", "9.80%", "3.4MB"),
+    ("registry", "registry:3", "exited", "Exited (0) 2 days ago", "", "", "0B", "0.00%", "12kB"),
+]
+
+
+def cid(i):
+    return f"{i + 1:02x}" * 32
+
+
+if args[:1] == ["ps"]:
+    for i, (name, image, state, status, project, kind, *_rest) in enumerate(containers):
+        print(json.dumps({"id": cid(i), "name": name, "image": image, "state": state, "status": status,
+                          "ports": "", "project": project, "kind": kind}))
+elif args[:1] == ["stats"]:
+    for i, (name, _, state, _, _, _, memory, cpu, _) in enumerate(containers):
+        if state == "running":
+            print(json.dumps({"ID": cid(i)[:12], "Name": name, "CPUPerc": cpu, "MemUsage": memory + " / 16GiB"}))
+elif args[:2] == ["system", "df"] and "--verbose" in args:
+    print(json.dumps({
+        "Images": [
+            {"ID": "sha256:" + "a1" * 32, "Repository": "opensearch", "Tag": "3.1", "Size": "1.6GB",
+             "UniqueSize": "1.5GB", "Containers": "1", "CreatedSince": "2 weeks ago"},
+            {"ID": "sha256:" + "a2" * 32, "Repository": "shop/api", "Tag": "3.2.0", "Size": "520MB",
+             "UniqueSize": "210MB", "Containers": "1", "CreatedSince": "3 hours ago"},
+            {"ID": "sha256:" + "a3" * 32, "Repository": "shop/api", "Tag": "3.1.0", "Size": "518MB",
+             "UniqueSize": "208MB", "Containers": "0", "CreatedSince": "9 days ago"},
+            {"ID": "sha256:" + "a4" * 32, "Repository": "<none>", "Tag": "<none>", "Size": "900MB",
+             "UniqueSize": "590MB", "Containers": "0", "CreatedSince": "3 weeks ago"}],
+        "Containers": [{"ID": cid(i), "Names": c[0], "Size": c[8], "Mounts": "shop-data" if c[0] == "shop-db" else ""}
+                       for i, c in enumerate(containers)],
+        "Volumes": [
+            {"Name": "shop-data", "Size": "2.4GB", "Links": "1"},
+            {"Name": "old-shop-data", "Size": "1.1GB", "Links": "0"},
+            {"Name": "f" * 64, "Size": "48MB", "Links": "0"}],
+        "BuildCache": [{"ID": "x"}, {"ID": "y"}]}))
+elif args[:2] == ["system", "df"]:
+    for kind, size, free in [("Images", "2.9GB", "1.1GB (37%)"), ("Containers", "29MB", "12kB (0%)"),
+                             ("Local Volumes", "3.55GB", "1.15GB (32%)"), ("Build Cache", "3.8GB", "3.2GB")]:
+        print(json.dumps({"Type": kind, "Size": size, "Reclaimable": free}))
+elif args[:1] == ["events"]:
+    # One event a moment after the start, then silence, as a quiet daemon.
+    time.sleep(0.3)
+    print("start", flush=True)
+    time.sleep(60)

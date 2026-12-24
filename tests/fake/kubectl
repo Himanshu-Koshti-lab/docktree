@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""A kubectl that answers with a made-up cluster; see docker beside it."""
+import json
+import os
+import sys
+import time
+
+args = sys.argv[1:]
+log = os.environ.get("DOCKTREE_FAKE_LOG")
+if log:
+    with open(log, "a") as f:
+        f.write("kubectl " + " ".join(args) + "\n")
+
+# namespace, pod, owner, containers as (name, MiB, percent of a core, MB on disk), what it waits for
+pods = [
+    ("shop", "checkout-7c9f5d-x2kvp", "ReplicaSet", [("checkout", 312, 8.5, 14), ("proxy", 42, 0.6, 2)], ""),
+    ("shop", "catalog-6b8d4f-9qwzt", "ReplicaSet", [("catalog", 268, 4.2, 9)], ""),
+    ("shop", "orders-db-0", "StatefulSet", [("postgres", 402, 6.1, 31)], ""),
+    ("shop", "mailer-5f7c9b-lm4rd", "ReplicaSet", [("mailer", 0, 0, 1)], "CrashLoopBackOff"),
+    ("monitoring", "prometheus-0", "StatefulSet", [("prometheus", 520, 11.0, 22), ("reloader", 18, 0.1, 1)], ""),
+    ("monitoring", "grafana-84d6c-tt8xn", "ReplicaSet", [("grafana", 143, 1.3, 6)], ""),
+    ("kube-system", "kube-apiserver-demo", "Node", [("kube-apiserver", 390, 7.4, 18)], ""),
+    ("kube-system", "coredns-55c6f-2jv7h", "ReplicaSet", [("coredns", 24, 0.4, 1)], ""),
+    ("default", "debug-shell", "", [("shell", 12, 0.0, 1)], ""),
+]
+
+
+def pod(ns, name, owner, parts, waiting):
+    statuses = [{"name": c[0], "ready": not waiting, "restartCount": 12 if waiting else 0,
+                 "state": {"waiting": {"reason": waiting}} if waiting else {"running": {}}} for c in parts]
+    return {"kind": "Pod",
+            "metadata": {"namespace": ns, "name": name, "uid": ns + name, "creationTimestamp": "2026-01-05T08:00:00Z",
+                         "ownerReferences": [{"kind": owner}] if owner else []},
+            "spec": {"nodeName": "demo-control-plane", "containers": [{"name": c[0]} for c in parts]},
+            "status": {"phase": "Running", "containerStatuses": statuses}}
+
+
+if args == ["config", "current-context"]:
+    print("kind-demo")
+elif "--raw" in args:
+    print(json.dumps({"pods": [
+        {"podRef": {"namespace": ns, "name": name, "uid": ns + name},
+         "containers": [{"name": c[0], "memory": {"workingSetBytes": c[1] * 1048576}, "cpu": {"usageNanoCores": c[2] * 1e7},
+                         "rootfs": {"usedBytes": c[3] * 500000}, "logs": {"usedBytes": c[3] * 500000}} for c in parts]}
+        for ns, name, _, parts, _ in pods]}))
+elif "--watch" in args:
+    for p in pods:
+        print(json.dumps({"type": "ADDED", "object": pod(*p)}), flush=True)
+    time.sleep(0.8)
+    print(json.dumps({"type": "DELETED", "object": pod(*pods[-1])}), flush=True)
+    time.sleep(60)
+elif "get" in args:
+    print(json.dumps({"items": [pod(*p) for p in pods]}))

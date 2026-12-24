@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "himanshu.docktree",
+  "name": "Docktree",
+  "version": "0.1.0",
+  "author": "himanshu",
+  "description": "Docker containers and Kubernetes pods in the bar, with what uses the most memory",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": {
+    "displayName": "Docktree",
+    "description": "Docker containers and Kubernetes pods in the bar, with what uses the most memory",
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

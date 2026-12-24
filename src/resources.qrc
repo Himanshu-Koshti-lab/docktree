@@ -1,0 +1,15 @@
+<RCC>
+    <qresource prefix="/">
+        <file alias="ActionButton.qml">ActionButton.qml</file>
+        <file alias="AppDialog.qml">AppDialog.qml</file>
+        <file alias="Main.qml">Main.qml</file>
+        <file alias="MapTile.qml">MapTile.qml</file>
+        <file alias="PlainLabel.qml">PlainLabel.qml</file>
+        <file alias="ReviewDialog.qml">ReviewDialog.qml</file>
+        <file alias="SegmentSwitch.qml">SegmentSwitch.qml</file>
+        <file alias="SidePanel.qml">SidePanel.qml</file>
+        <file alias="docktree.svg">../share/docktree.svg</file>
+        <file alias="i18n/en.json">i18n/en.json</file>
+        <file alias="i18n/da.json">i18n/da.json</file>
+    </qresource>
+</RCC>

@@ -1,0 +1,571 @@
+#include "backend.h"
+
+#include <QProcess>
+#include <QStandardPaths>
+#include <QTimer>
+
+#include <algorithm>
+#include <cmath>
+
+#include "treemap.h"
+
+Backend::Backend(QString docker, QString kubectl, QObject *parent)
+    : QObject(parent), m_collector(std::move(docker), std::move(kubectl)), m_timer(new QTimer(this)) {
+    connect(&m_collector, &Collector::useChanged, this, &Backend::dataChanged);
+    connect(&m_collector, &Collector::diskChanged, this, &Backend::dataChanged);
+    connect(&m_collector, &Collector::podsChanged, this, &Backend::dataChanged);
+    // Neither docker nor a kubelet announces what a container uses, so this
+    // one thing is asked for on a timer, and only while the window is in front.
+    m_timer->setInterval(5000);
+    connect(m_timer, &QTimer::timeout, this, [this] {
+        // Docker walks every volume to size it, so the disk is read once a minute.
+        if (m_scope == "containers" && m_metric == "disk" && ++m_ticks % 12 != 0)
+            return;
+        refresh();
+    });
+}
+
+const Node &Backend::tree() const {
+    return m_scope == "pods" ? m_collector.pods : m_metric == "disk" ? m_collector.disk : m_collector.use;
+}
+
+const Node *Backend::node(const QString &id) const { return id.isEmpty() ? nullptr : tree().find(id); }
+
+const Node *Backend::root() const {
+    const Node *found = node(m_root);
+    return found ? found : &tree();
+}
+
+bool Backend::loaded() const {
+    return m_scope == "pods" ? m_collector.podsLoaded : m_metric == "disk" ? m_collector.diskLoaded : m_collector.useLoaded;
+}
+
+Collector::Problem Backend::problem() const {
+    return m_scope == "pods" ? m_collector.podsProblem
+        : m_metric == "disk" ? m_collector.diskProblem
+                             : m_collector.useProblem;
+}
+
+void Backend::refresh() {
+    if (m_scope == "pods")
+        m_collector.refreshPods();
+    else if (m_metric == "disk")
+        m_collector.refreshDisk();
+    else
+        m_collector.refreshUse();
+}
+
+void Backend::setLive(bool live) {
+    if (live == m_live)
+        return;
+    m_live = live;
+    if (live) {
+        refresh();
+        m_timer->start();
+    } else {
+        m_timer->stop();
+    }
+    emit liveChanged();
+}
+
+void Backend::setScope(const QString &scope) {
+    if (scope == m_scope || (scope != "containers" && scope != "pods"))
+        return;
+    m_scope = scope;
+    m_root.clear();
+    m_selected.clear();
+    refresh();
+    layout();
+}
+
+void Backend::setMetric(const QString &metric) {
+    if (metric == m_metric || !QStringList{"memory", "cpu", "disk"}.contains(metric))
+        return;
+    m_metric = metric;
+    // A selection that isn't in the other tree goes; the pods' stays.
+    if (!node(m_root))
+        m_root.clear();
+    if (!node(m_selected))
+        m_selected.clear();
+    refresh();
+    layout();
+}
+
+void Backend::setFilter(const QString &filter) {
+    if (filter == m_filter)
+        return;
+    m_filter = filter;
+    layout();
+}
+
+void Backend::setView(double width, double height) {
+    if (QSizeF(width, height) == m_view)
+        return;
+    m_view = {width, height};
+    layout();
+}
+
+void Backend::dataChanged() {
+    if (loaded()) {
+        if (!node(m_root))
+            m_root.clear();
+        if (!node(m_selected))
+            m_selected.clear();
+    }
+    // What disappeared by itself can't be removed any more. A tree that failed
+    // to load says nothing about what is in it.
+    m_marks.removeIf([this](const QVariant &value) {
+        const QVariantMap mark = value.toMap();
+        const QString kind = mark.value("kind").toString(), id = mark.value("id").toString();
+        if (kind == "pod")
+            return m_collector.podsLoaded && m_collector.podsProblem.code.isEmpty()
+                && (mark.value("context").toString() != m_collector.context || !m_collector.pods.find(id));
+        if (kind == "container")
+            return m_collector.useLoaded && m_collector.useProblem.code.isEmpty() && !m_collector.use.find(id)
+                && !m_collector.disk.find(id);
+        return m_collector.diskLoaded && m_collector.diskProblem.code.isEmpty() && !m_collector.disk.find(id);
+    });
+    layout();
+}
+
+static bool matches(const Node &node, const QString &filter) {
+    if (filter.isEmpty() || node.name.contains(filter, Qt::CaseInsensitive))
+        return true;
+    return std::any_of(node.children.begin(), node.children.end(),
+                       [&](const Node &child) { return matches(child, filter); });
+}
+
+void Backend::addTiles(const Node &parent, const QRectF &area, int level, int hue, bool marked) {
+    QList<QPair<const Node *, int>> shown; // With their place by name, which picks the color.
+    for (int i = 0; i < parent.children.size(); ++i)
+        if (parent.children[i].value(m_metric) > 0)
+            shown << qMakePair(&parent.children[i], i);
+    std::stable_sort(shown.begin(), shown.end(),
+                     [this](const auto &a, const auto &b) { return a.first->value(m_metric) > b.first->value(m_metric); });
+    QList<double> values;
+    for (const auto &entry : std::as_const(shown))
+        values << entry.first->value(m_metric);
+    const QList<QRectF> rects = squarify(values, area);
+    const double gap = level == 0 ? 6 : 2;
+    for (qsizetype i = 0; i < shown.size(); ++i) {
+        const Node &child = *shown[i].first;
+        const QRectF cell = rects[i];
+        const QRectF rect(cell.x(), cell.y(), cell.width() - gap, cell.height() - gap);
+        // Too small to see or to point at; the parent's total still counts it.
+        if (rect.width() < 3 || rect.height() < 3)
+            continue;
+        const int own = hue >= 0 ? hue : shown[i].second;
+        const bool isMarkedTile = marked || isMarked(child.id);
+        const double header = level == 0 ? 30 : 22;
+        const bool opens = !child.children.isEmpty() && rect.width() > 40 && rect.height() > header + 16;
+        m_tiles << QVariantMap{{"id", child.id},
+                               {"kind", child.kind},
+                               {"name", child.name},
+                               {"type", child.info.value("type")},
+                               {"value", child.value(m_metric)},
+                               {"state", child.state},
+                               {"reclaimable", child.reclaimable > 0},
+                               {"x", rect.x()},
+                               {"y", rect.y()},
+                               {"width", rect.width()},
+                               {"height", rect.height()},
+                               {"level", level},
+                               {"hue", own},
+                               {"opens", opens},
+                               {"marked", isMarkedTile},
+                               {"match", matches(child, m_filter)}};
+        if (opens)
+            addTiles(child, QRectF(rect.x() + 3, rect.y() + header, rect.width() - 4, rect.height() - header - 1),
+                     level + 1, own, isMarkedTile);
+    }
+}
+
+void Backend::layout() {
+    m_tiles.clear();
+    const Node *top = root();
+    int hue = -1;
+    // Inside a group its tiles keep the group's color.
+    if (top->kind != "root") {
+        for (int i = 0; i < tree().children.size(); ++i)
+            if (tree().children[i].find(top->id))
+                hue = i;
+    }
+    if (m_view.width() > 0 && m_view.height() > 0)
+        addTiles(*top, QRectF(QPointF(0, 0), m_view + QSizeF(6, 6)), 0, hue, false);
+    emit changed();
+}
+
+QVariantList Backend::crumbs() const {
+    QVariantList found;
+    const Node *at = &tree();
+    while (!m_root.isEmpty() && at->id != m_root) {
+        const Node *next = nullptr;
+        for (const Node &child : at->children)
+            if (child.find(m_root))
+                next = &child;
+        if (!next)
+            break;
+        found << QVariantMap{{"id", next->id}, {"name", next->name}, {"kind", next->kind}, {"type", next->info.value("type")}};
+        at = next;
+    }
+    return found;
+}
+
+static void countLeaves(const Node &node, int *all, int *up, int *problems) {
+    if (node.kind == "container" || node.kind == "pod") {
+        ++*all;
+        *up += node.up() ? 1 : 0;
+        *problems += node.state == "problem" ? 1 : 0;
+        return;
+    }
+    for (const Node &child : node.children)
+        countLeaves(child, all, up, problems);
+}
+
+QVariantMap Backend::totals() const {
+    int all = 0, up = 0, problems = 0;
+    countLeaves(tree(), &all, &up, &problems);
+    double marks = 0;
+    for (const QVariant &mark : m_marks)
+        marks += mark.toMap().value("reclaimable").toDouble();
+    return {{"value", tree().value(m_metric)},
+            {"count", all},
+            {"up", up},
+            {"problems", problems},
+            {"reclaimable", tree().reclaimable},
+            {"markedReclaimable", marks},
+            {"memoryTotal", m_scope == "containers" ? m_collector.memoryTotal : 0},
+            {"context", m_scope == "pods" ? m_collector.context : QString()}};
+}
+
+QVariantMap Backend::describe(const Node &node) const {
+    QVariantMap map = node.info;
+    map.insert({{"id", node.id},
+                {"kind", node.kind},
+                {"name", node.name},
+                {"state", node.state},
+                {"keep", node.keep},
+                {"markable", node.markable()},
+                {"value", node.value(m_metric)},
+                {"memory", node.memory},
+                {"cpu", node.cpu},
+                {"disk", node.disk},
+                {"reclaimable", node.reclaimable},
+                {"items", int(node.children.size())}});
+    if (node.kind == "pod")
+        map["context"] = m_collector.context;
+    return map;
+}
+
+QVariantMap Backend::selected() const {
+    const Node *found = node(m_selected);
+    if (!found)
+        return {};
+    QVariantMap map = describe(*found);
+    const double total = tree().value(m_metric);
+    map["share"] = total > 0 ? found->value(m_metric) / total : 0;
+    map["marked"] = isMarked(found->kind == "part" ? m_selected.section('/', 0, 1) : m_selected);
+    return map;
+}
+
+static void collect(const Node &node, const std::function<bool(const Node &)> &wanted, QList<const Node *> *found) {
+    if (wanted(node))
+        *found << &node;
+    for (const Node &child : node.children)
+        collect(child, wanted, found);
+}
+
+QVariantList Backend::attention() const {
+    QList<const Node *> found;
+    const bool disk = m_metric == "disk" && m_scope == "containers";
+    collect(tree(), [disk](const Node &n) {
+        if (disk)
+            return n.reclaimable >= 1e6 && n.children.isEmpty();
+        return (n.kind == "container" || n.kind == "pod") && (n.state == "problem" || n.state == "stopped");
+    }, &found);
+    std::stable_sort(found.begin(), found.end(), [disk](const Node *a, const Node *b) {
+        return disk ? a->reclaimable > b->reclaimable : (a->state == "problem") > (b->state == "problem");
+    });
+    QVariantList list;
+    for (const Node *n : std::as_const(found))
+        list << describe(*n);
+    return list;
+}
+
+void Backend::select(const QString &id) {
+    if (id == m_selected || (!id.isEmpty() && !node(id)))
+        return;
+    m_selected = id;
+    emit changed();
+}
+
+QString Backend::tileAt(double x, double y) const {
+    // Later tiles lie inside earlier ones, so the last hit is the innermost.
+    for (auto it = m_tiles.crbegin(); it != m_tiles.crend(); ++it) {
+        const QVariantMap tile = it->toMap();
+        if (QRectF(tile["x"].toDouble(), tile["y"].toDouble(), tile["width"].toDouble(), tile["height"].toDouble())
+                .contains(x, y))
+            return tile["id"].toString();
+    }
+    return {};
+}
+
+void Backend::move(int dx, int dy) {
+    QVariantMap from;
+    for (const QVariant &tile : std::as_const(m_tiles))
+        if (tile.toMap().value("id") == m_selected)
+            from = tile.toMap();
+    if (from.isEmpty()) {
+        if (!m_tiles.isEmpty())
+            select(m_tiles.first().toMap().value("id").toString());
+        return;
+    }
+    auto center = [](const QVariantMap &t) {
+        return QPointF(t["x"].toDouble() + t["width"].toDouble() / 2, t["y"].toDouble() + t["height"].toDouble() / 2);
+    };
+    QString best;
+    double nearest = 0;
+    for (const QVariant &value : std::as_const(m_tiles)) {
+        const QVariantMap tile = value.toMap();
+        if (tile["level"] != from["level"] || tile["id"] == from["id"])
+            continue;
+        const QPointF d = center(tile) - center(from);
+        // The gap between the two edges that face each other, then how far off
+        // the straight line it lies. A tile that isn't past the edge is not
+        // in that direction at all.
+        const double along = dx > 0 ? tile["x"].toDouble() - from["x"].toDouble() - from["width"].toDouble()
+            : dx < 0                ? from["x"].toDouble() - tile["x"].toDouble() - tile["width"].toDouble()
+            : dy > 0                ? tile["y"].toDouble() - from["y"].toDouble() - from["height"].toDouble()
+                                    : from["y"].toDouble() - tile["y"].toDouble() - tile["height"].toDouble();
+        if (along < -1)
+            continue;
+        const double distance = along + 2 * std::abs(dx != 0 ? d.y() : d.x()) * 0.5;
+        if (best.isEmpty() || distance < nearest) {
+            nearest = distance;
+            best = tile["id"].toString();
+        }
+    }
+    if (!best.isEmpty())
+        select(best);
+}
+
+void Backend::next() {
+    // Tiles are laid out largest first, so the next at this level is the next
+    // in size; after the last it starts over.
+    QStringList level;
+    QVariant wanted = 0;
+    for (const QVariant &tile : std::as_const(m_tiles))
+        if (tile.toMap().value("id") == m_selected)
+            wanted = tile.toMap().value("level");
+    for (const QVariant &tile : std::as_const(m_tiles))
+        if (tile.toMap().value("level") == wanted)
+            level << tile.toMap().value("id").toString();
+    if (!level.isEmpty())
+        select(level[(level.indexOf(m_selected) + 1) % level.size()]);
+}
+
+void Backend::open(const QString &id) {
+    m_root = node(id) && !node(id)->children.isEmpty() ? id : QString();
+    if (!node(m_selected) || !root()->find(m_selected) || m_selected == m_root)
+        m_selected.clear();
+    layout();
+}
+
+void Backend::enter(const QString &id) {
+    // The deepest group on the way to the tile, but always one that isn't
+    // already open: a double click on a pod opens its namespace first.
+    const Node *at = root();
+    for (const Node &child : at->children) {
+        if (child.find(id)) {
+            if (child.children.isEmpty())
+                return;
+            m_root = child.id;
+            m_selected = child.id == id ? QString() : id;
+            if (m_selected.isEmpty()) {
+                const auto largest = std::max_element(child.children.begin(), child.children.end(),
+                    [this](const Node &a, const Node &b) { return a.value(m_metric) < b.value(m_metric); });
+                m_selected = largest->id;
+            }
+            layout();
+            return;
+        }
+    }
+}
+
+void Backend::up() {
+    if (m_root.isEmpty()) {
+        select({});
+        return;
+    }
+    const QVariantList trail = crumbs();
+    m_selected = m_root;
+    m_root = trail.size() > 1 ? trail[trail.size() - 2].toMap().value("id").toString() : QString();
+    layout();
+}
+
+bool Backend::isMarked(const QString &id) const {
+    return std::any_of(m_marks.begin(), m_marks.end(),
+                       [&](const QVariant &mark) { return mark.toMap().value("id") == id; });
+}
+
+void Backend::toggleMark(const QString &id) {
+    if (busy())
+        return;
+    const Node *found = node(id);
+    // A container can't leave its pod alone, so marking one marks the pod.
+    if (found && found->kind == "part")
+        found = node(id.section('/', 0, 1));
+    if (!found)
+        return;
+    QList<const Node *> wanted;
+    collect(*found, [](const Node &n) { return n.markable(); }, &wanted);
+    const bool all = std::all_of(wanted.begin(), wanted.end(), [this](const Node *n) { return isMarked(n->id); });
+    for (const Node *n : std::as_const(wanted)) {
+        if (all)
+            m_marks.removeIf([n](const QVariant &mark) { return mark.toMap().value("id") == n->id; });
+        else if (!isMarked(n->id))
+            m_marks << describe(*n);
+    }
+    layout();
+}
+
+void Backend::unmark(const QString &id) {
+    if (busy())
+        return;
+    m_marks.removeIf([&](const QVariant &mark) { return mark.toMap().value("id") == id; });
+    layout();
+}
+
+void Backend::unmarkAll() {
+    if (busy())
+        return;
+    m_marks.clear();
+    layout();
+}
+
+QList<QStringList> Backend::removal(const QVariantMap &mark) {
+    const QString kind = mark.value("kind").toString();
+    if (kind == "container") {
+        const QString id = mark.value("container").toString();
+        // Stopped first rather than removed by force, so a database gets to
+        // shut down. Its volumes stay.
+        return mark.value("up").toBool() ? QList<QStringList>{{"docker", "stop", id}, {"docker", "rm", id}}
+                                         : QList<QStringList>{{"docker", "rm", id}};
+    }
+    if (kind == "pod")
+        return {{"kubectl", "--context", mark.value("context").toString(), "--namespace",
+                 mark.value("namespace").toString(), "delete", "pod", mark.value("pod").toString(), "--wait=false"}};
+    if (kind == "image")
+        return {{"docker", "image", "rm", mark.value("image").toString()}};
+    if (kind == "volume")
+        return {{"docker", "volume", "rm", mark.value("volume").toString()}};
+    if (kind == "cache")
+        return {{"docker", "builder", "prune", "--all", "--force"}};
+    return {};
+}
+
+void Backend::removeMarked() {
+    // Containers go before the images and volumes they hold on to.
+    QList<Step> steps;
+    for (const bool containers : {true, false})
+        for (const QVariant &value : std::as_const(m_marks)) {
+            const QVariantMap mark = value.toMap();
+            if ((mark.value("kind") == "container") == containers)
+                steps << Step{mark.value("id").toString(), mark.value("name").toString(), removal(mark)};
+        }
+    run(steps);
+}
+
+QVariantMap Backend::power(const QString &id) const {
+    const Node *found = node(id);
+    QList<const Node *> all;
+    if (found)
+        collect(*found, [](const Node &n) { return n.kind == "container"; }, &all);
+    QStringList up, down;
+    for (const Node *n : std::as_const(all))
+        (n->info.value("up").toBool() ? up : down) << n->name;
+    return {{"stops", !up.isEmpty()}, {"names", up.isEmpty() ? down : up}};
+}
+
+void Backend::runPower(const QString &id, bool stop) {
+    const Node *found = node(id);
+    if (!found)
+        return;
+    QList<const Node *> all;
+    collect(*found, [stop](const Node &n) { return n.kind == "container" && n.info.value("up").toBool() == stop; }, &all);
+    QList<Step> steps;
+    for (const Node *n : std::as_const(all))
+        steps << Step{{}, n->name, {{"docker", stop ? "stop" : "start", n->info.value("container").toString()}}};
+    run(steps);
+}
+
+void Backend::run(QList<Step> steps) {
+    if (busy() || steps.isEmpty())
+        return;
+    m_busy = std::make_unique<QEventLoopLocker>();
+    m_failures.clear();
+    emit changed();
+    runNext(std::move(steps));
+}
+
+void Backend::runNext(QList<Step> steps) {
+    if (steps.isEmpty()) {
+        m_busy.reset();
+        emit changed();
+        refresh();
+        return;
+    }
+    if (steps.first().commands.isEmpty()) {
+        const QString id = steps.takeFirst().id;
+        m_marks.removeIf([&](const QVariant &mark) { return !id.isEmpty() && mark.toMap().value("id") == id; });
+        emit changed();
+        runNext(std::move(steps));
+        return;
+    }
+    QStringList command = steps.first().commands.takeFirst();
+    const QString program = command.takeFirst() == "kubectl" ? m_collector.kubectl() : m_collector.docker();
+    // Clearing a large build cache takes minutes.
+    runCommand(this, program, command, [this, steps](const Result &result) mutable {
+        if (!result.ok()) {
+            // The mark stays, so it can be tried again; the rest carries on.
+            m_failures << QVariantMap{{"name", steps.first().name}, {"id", steps.first().id}, {"error", result.error}};
+            steps.removeFirst();
+        }
+        runNext(std::move(steps));
+    }, 600000);
+}
+
+void Backend::dismissFailures() {
+    m_failures.clear();
+    emit changed();
+}
+
+QStringList Backend::logCommand(const QString &id) const {
+    const Node *found = node(id);
+    if (!found)
+        return {};
+    if (found->kind == "container")
+        return {m_collector.docker(), "logs", "--follow", "--tail", "500", found->info.value("container").toString()};
+    if (found->kind == "pod" || found->kind == "part") {
+        QStringList command{m_collector.kubectl(), "--context", m_collector.context, "--namespace",
+                            found->info.value("namespace").toString(), "logs", "--follow", "--tail", "500",
+                            found->info.value("pod").toString()};
+        if (found->kind == "part")
+            command << "--container" << found->info.value("part").toString();
+        else
+            command << "--all-containers" << "--prefix";
+        return command;
+    }
+    return {};
+}
+
+void Backend::showLogs(const QString &id) {
+    const QStringList command = logCommand(id);
+    if (command.isEmpty())
+        return;
+    const bool omarchy = !QStandardPaths::findExecutable("omarchy-launch-tui").isEmpty();
+    if (!QProcess::startDetached(omarchy ? "omarchy-launch-tui" : "xdg-terminal-exec", command)) {
+        m_failures = {QVariantMap{{"name", node(id)->name}, {"id", ""}, {"error", "xdg-terminal-exec"}}};
+        emit changed();
+    }
+}

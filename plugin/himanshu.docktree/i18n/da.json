@@ -1,0 +1,17 @@
+{
+  "containers": "Containere",
+  "pods": "Pods",
+  "up": "%1 af %2 kører",
+  "upUsing": "%1 af %2 kører · %3",
+  "problem": "%1: %2",
+  "reading": "Læser…",
+  "open": "Åbn Docktree",
+  "missing": "Kommandoen docktree er ikke installeret",
+  "tooltip": "%1 containere og %2 pods kører",
+  "tooltipTroubles": { "one": "%1 container eller pod har problemer", "other": "%1 containere eller pods har problemer" },
+  "error-missing": "Ikke installeret",
+  "error-context": "Ingen klynge er sat op",
+  "error-failed": "Svarer ikke",
+  "gib": "%1 GiB",
+  "mib": "%1 MiB"
+}

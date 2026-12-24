@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Docktree
+GenericName=Container and pod treemap
+GenericName[da]=Kort over containere og pods
+Comment=See what your Docker containers and Kubernetes pods use
+Comment[da]=Se, hvad dine Docker-containere og Kubernetes-pods bruger
+Exec=docktree
+Icon=docktree
+Terminal=false
+Categories=System;Monitor;
+Keywords=docker;container;kubernetes;pod;memory;cpu;treemap;
+StartupWMClass=docktree

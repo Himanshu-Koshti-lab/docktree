@@ -1,0 +1,17 @@
+{
+  "containers": "Containers",
+  "pods": "Pods",
+  "up": "%1 of %2 up",
+  "upUsing": "%1 of %2 up · %3",
+  "problem": "%1: %2",
+  "reading": "Reading…",
+  "open": "Open Docktree",
+  "missing": "The docktree command isn't installed",
+  "tooltip": "%1 containers and %2 pods up",
+  "tooltipTroubles": { "one": "%1 container or pod is in trouble", "other": "%1 containers or pods are in trouble" },
+  "error-missing": "Not installed",
+  "error-context": "No cluster is set up",
+  "error-failed": "Not answering",
+  "gib": "%1 GiB",
+  "mib": "%1 MiB"
+}

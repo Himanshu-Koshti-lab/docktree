@@ -33,7 +33,13 @@ def cid(i):
     return f"{i + 1:02x}" * 32
 
 
-if args[:1] == ["ps"]:
+if args[:1] == ["exec"]:
+    # The kubectl a kind control plane carries: the one beside this file.
+    rest = args[args.index("kubectl") + 3:]
+    os.execv(os.path.join(os.path.dirname(os.path.abspath(__file__)), "kubectl"), ["kubectl"] + rest)
+elif args[:1] == ["ps"] and "--filter" in args:
+    print("demo-control-plane\tdemo")
+elif args[:1] == ["ps"]:
     for i, (name, image, state, status, project, kind, *_rest) in enumerate(containers):
         print(json.dumps({"id": cid(i), "name": name, "image": image, "state": state, "status": status,
                           "ports": "", "project": project, "kind": kind}))

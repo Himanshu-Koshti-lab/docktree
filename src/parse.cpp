@@ -315,7 +315,49 @@ QStringList nodeNames(const QByteArray &podList) {
     return names;
 }
 
-Node pods(const QByteArray &podList, const QList<QByteArray> &summaries) {
+int podPort(const Node &pod, const QString &port) {
+    bool number = false;
+    const int value = port.toInt(&number);
+    if (number)
+        return value;
+    for (const QVariant &declared : pod.info.value("ports").toList())
+        if (declared.toMap().value("name") == port)
+            return declared.toMap().value("port").toInt();
+    return 0;
+}
+
+QList<QPair<const Node *, int>> servicePods(const QJsonObject &services, const Node &pods, const QString &space,
+                                            const QString &service, const QString &port) {
+    QList<QPair<const Node *, int>> found;
+    const Node *group = pods.find("n:" + space);
+    for (const QJsonValue &value : services.value("items").toArray()) {
+        const QJsonObject meta = value.toObject().value("metadata").toObject();
+        const QJsonObject spec = value.toObject().value("spec").toObject();
+        const QVariantMap selector = spec.value("selector").toObject().toVariantMap();
+        if (!group || meta.value("name") != service || meta.value("namespace") != space || selector.isEmpty())
+            continue;
+        // The Service's own port may lead to another number or name in the pod.
+        QString target = port;
+        for (const QJsonValue &p : spec.value("ports").toArray()) {
+            const QJsonObject declared = p.toObject();
+            if (declared.value("name").toString() == port || QString::number(declared.value("port").toInt()) == port)
+                target = declared.contains("targetPort") ? declared.value("targetPort").toVariant().toString()
+                                                         : QString::number(declared.value("port").toInt());
+        }
+        for (const Node &pod : group->children) {
+            const QVariantMap labels = pod.info.value("labels").toMap();
+            bool all = true;
+            for (auto it = selector.begin(); it != selector.end(); ++it)
+                all = all && labels.value(it.key()) == it.value();
+            const int number = all ? podPort(pod, target) : 0;
+            if (number > 0)
+                found << qMakePair(&pod, number);
+        }
+    }
+    return found;
+}
+
+Node pods(const QByteArray &podList, const QList<QByteArray> &summaries, bool readOnly) {
     QHash<QString, QJsonObject> use;
     for (const QByteArray &summary : summaries) {
         for (const QJsonValue &value : QJsonDocument::fromJson(summary).object().value("pods").toArray()) {
@@ -375,13 +417,35 @@ Node pods(const QByteArray &podList, const QList<QByteArray> &summaries) {
         node.info["node"] = pod.value("spec").toObject().value("nodeName").toString();
         node.info["created"] =
             double(QDateTime::fromString(meta.value("creationTimestamp").toString(), Qt::ISODate).toMSecsSinceEpoch());
-        QString owner;
-        for (const QJsonValue &reference : meta.value("ownerReferences").toArray())
+        QString owner, ownerName;
+        for (const QJsonValue &reference : meta.value("ownerReferences").toArray()) {
             owner = reference.toObject().value("kind").toString();
+            ownerName = reference.toObject().value("name").toString();
+        }
         node.info["owner"] = owner;
+        // A Deployment makes a ReplicaSet per version, named after itself and
+        // a hash, so without the hash it is the same from one to the next.
+        if (!owner.isEmpty())
+            node.info["workload"] = owner + '/' + (owner == "ReplicaSet" ? ownerName.section('-', 0, -2) : ownerName);
+        node.info["labels"] = meta.value("labels").toObject().toVariantMap();
+        QVariantList ports;
+        const QJsonObject spec = pod.value("spec").toObject();
+        for (const QString &list : {QString("containers"), QString("initContainers")})
+            for (const QJsonValue &c : spec.value(list).toArray()) {
+                if (list == "initContainers" && c.toObject().value("restartPolicy").toString() != "Always")
+                    continue;
+                for (const QJsonValue &p : c.toObject().value("ports").toArray())
+                    // kubectl forwards TCP only.
+                    if (p.toObject().value("protocol").toString("TCP") == "TCP")
+                        ports << QVariantMap{{"port", p.toObject().value("containerPort").toInt()},
+                                             {"name", p.toObject().value("name").toString()}};
+            }
+        node.info["ports"] = ports;
         // The kubelet runs a static pod from a file; deleting it does nothing.
         if (owner == "Node")
             node.keep = "static-pod";
+        if (readOnly)
+            node.keep = "read-only";
         group.add(node);
     }
     Node root;

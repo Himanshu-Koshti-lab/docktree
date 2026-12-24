@@ -19,6 +19,12 @@ struct Result {
 void runCommand(QObject *context, const QString &program, const QStringList &arguments,
                 std::function<void(const Result &)> done, int timeoutMs = 20000);
 
+// Without kubectl, a kind cluster's pods can still be read: its control plane
+// is a container that carries a kubectl of its own. Calls back with the docker
+// arguments that run it and the cluster's name, both empty without such a node.
+void findKindKubectl(QObject *context, const QString &docker,
+                     std::function<void(const QStringList &arguments, const QString &cluster)> done);
+
 // Has the kernel stop a long-running child when this program dies, however it does.
 class QProcess;
 void dieWithParent(QProcess *process);

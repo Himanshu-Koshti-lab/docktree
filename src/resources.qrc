@@ -2,9 +2,11 @@
     <qresource prefix="/">
         <file alias="ActionButton.qml">ActionButton.qml</file>
         <file alias="AppDialog.qml">AppDialog.qml</file>
+        <file alias="ForwardDialog.qml">ForwardDialog.qml</file>
         <file alias="Main.qml">Main.qml</file>
         <file alias="MapTile.qml">MapTile.qml</file>
         <file alias="PlainLabel.qml">PlainLabel.qml</file>
+        <file alias="PortRows.qml">PortRows.qml</file>
         <file alias="ReviewDialog.qml">ReviewDialog.qml</file>
         <file alias="SegmentSwitch.qml">SegmentSwitch.qml</file>
         <file alias="SidePanel.qml">SidePanel.qml</file>

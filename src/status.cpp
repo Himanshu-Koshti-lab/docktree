@@ -67,7 +67,7 @@ Watcher::Watcher(QString docker, QString kubectl, QObject *parent)
     m_config->addPath(QFileInfo(path).absolutePath());
     connect(m_config, &QFileSystemWatcher::directoryChanged, this, [this] {
         runCommand(this, m_kubectl, {"config", "current-context"}, [this](const Result &r) {
-            if (QString::fromUtf8(r.out).trimmed() != m_context)
+            if (r.started && QString::fromUtf8(r.out).trimmed() != m_context)
                 watchPods();
         });
     });
@@ -125,38 +125,64 @@ void Watcher::listContainers() {
 void Watcher::watchPods() {
     m_podsRetry.stop();
     runCommand(this, m_kubectl, {"config", "current-context"}, [this](const Result &current) {
-        stop(m_pods);
-        m_buffer.clear();
-        if (!current.ok()) {
-            m_context.clear();
-            m_podStore.clear();
-            m_podStatus = side({}, {current.started ? "context" : "missing", current.error});
-            m_podsRetry.start();
-            m_announceSoon.start();
+        if (current.ok()) {
+            m_context = QString::fromUtf8(current.out).trimmed();
+            followPods(m_kubectl, {"--context", m_context});
             return;
         }
-        m_context = QString::fromUtf8(current.out).trimmed();
-        // A watch starts by telling every pod again, so the old ones go with
-        // the first event, not now, which would show none for a moment.
-        m_replaying = true;
-        m_pods = new QProcess(this);
-        dieWithParent(m_pods);
-        connect(m_pods, &QProcess::readyReadStandardOutput, this, &Watcher::readPods);
-        connect(m_pods, &QProcess::finished, this, [this](int code) {
-            const QString error = QString::fromUtf8(m_pods->readAllStandardError()).trimmed().section('\n', -1).left(400);
-            // The API server ends a watch after a while; that is no failure.
-            if (code == 0 && !m_podStore.isEmpty() && !m_replaying) {
-                m_podsRetry.start(1000);
+        if (current.started) {
+            losePods("context", current.error);
+            return;
+        }
+        findKindKubectl(this, m_docker, [this](const QStringList &arguments, const QString &cluster) {
+            if (arguments.isEmpty()) {
+                losePods("missing", {});
                 return;
             }
-            m_podStore.clear();
-            m_podStatus = side({}, {"failed", error});
-            m_podsRetry.start(30000);
-            m_announceSoon.start();
+            m_context = "kind-" + cluster;
+            // What runs inside a container outlives the `docker exec` that
+            // started it, so there it ends by itself and is started again.
+            QStringList bounded = arguments;
+            bounded.insert(2, "timeout");
+            bounded.insert(3, "600");
+            followPods(m_docker, bounded);
         });
-        m_pods->start(m_kubectl, {"--context", m_context, "get", "pods", "--all-namespaces", "--output", "json", "--watch",
-                                  "--output-watch-events"});
     });
+}
+
+void Watcher::losePods(const char *code, const QString &detail) {
+    stop(m_pods);
+    m_context.clear();
+    m_podStore.clear();
+    m_podStatus = side({}, {code, detail});
+    m_podsRetry.start(30000);
+    m_announceSoon.start();
+}
+
+void Watcher::followPods(const QString &program, const QStringList &before) {
+    stop(m_pods);
+    m_buffer.clear();
+    // A watch starts by telling every pod again, so the old ones go with
+    // the first event, not now, which would show none for a moment.
+    m_replaying = true;
+    m_pods = new QProcess(this);
+    dieWithParent(m_pods);
+    connect(m_pods, &QProcess::readyReadStandardOutput, this, &Watcher::readPods);
+    connect(m_pods, &QProcess::finished, this, [this](int code) {
+        const QString error = QString::fromUtf8(m_pods->readAllStandardError()).trimmed().section('\n', -1).left(400);
+        // The API server ends a watch after a while, and so does the timeout
+        // above, with 124; that is no failure.
+        if ((code == 0 || code == 124) && !m_podStore.isEmpty() && !m_replaying) {
+            m_podsRetry.start(1000);
+            return;
+        }
+        m_podStore.clear();
+        m_podStatus = side({}, {"failed", error});
+        m_podsRetry.start(30000);
+        m_announceSoon.start();
+    });
+    m_pods->start(program, before + QStringList{"get", "pods", "--all-namespaces", "--output", "json", "--watch",
+                                                "--output-watch-events"});
 }
 
 void Watcher::readPods() {

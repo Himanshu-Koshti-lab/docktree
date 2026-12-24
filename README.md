@@ -10,6 +10,8 @@ and remove it. Docktree is a treemap for Omarchy, in the spirit of
 - **Disk**: images, volumes, build cache and the containers' own layers. A hatch
   marks space that can be had back. Layers that several images share are one tile.
 - **Pods**, grouped by namespace, with their containers inside.
+- **Port forwards**: open a pod's port on this machine with `F`, and see which are
+  forwarded already and where, including by a `kubectl port-forward` in a terminal.
 - **Worth a look**: what is unhealthy or stopped, or what can be cleaned up.
 - **In the bar**: how many containers and pods are up, in the urgent color when
   one is in trouble, and a card with what uses the most memory.
@@ -25,6 +27,32 @@ what Docker says is in use can't be marked. **Volumes are deleted with their
 data**, and so are pods that nothing recreates; the review says so in red. A kind
 cluster's nodes and static pods can't be removed from here.
 
+## Port forwards
+
+![A pod with one port forwarded by Docktree and another by a terminal, each with its local port](docs/port-forward.png)
+
+Press `F` on a pod, or **Forward** beside one of its ports, and pick the local
+port; a free one is suggested. The panel then says `localhost:8080`, with **Open**
+and **Stop**, and the pod's tile shows the port.
+
+![The dialog that asks for the port in the pod and the one on this machine](docs/forward-dialog.png)
+
+- It listens on `127.0.0.1` only, so nothing else on the network can reach it.
+- When a Deployment replaces the pod, the forward moves to the new one and keeps
+  its local port. It waits two minutes for that before giving up.
+- All of Docktree's forwards stop when its window closes.
+- Forwards started elsewhere, to a pod, Service, Deployment or StatefulSet, are
+  shown but not stopped from here. A Service with several pods shows on each,
+  since kubectl doesn't say which one it picked.
+- kubectl forwards TCP only.
+
+## Without kubectl
+
+Docktree then reads the pods of a running kind cluster through the kubectl inside
+its control-plane container. They are info only: no forwards, logs or removing.
+
+![A pod's details with no actions, since kubectl isn't installed](docs/without-kubectl.png)
+
 ## Keys
 
 | Key | Does |
@@ -38,6 +66,7 @@ cluster's nodes and static pods can't be removed from here.
 | `Space` `X`, right click | Mark or unmark |
 | `C` | Review and remove what is marked |
 | `S` | Stop (asks first) or start the containers |
+| `F` | Forward a port to the pod |
 | `L` | Follow the logs in a terminal |
 | `/` | Filter by name |
 | `R` | Read everything again |
@@ -83,4 +112,4 @@ docktree watch             # a JSON line now and whenever something changes
 ## Development
 
 `bin/test` builds and runs every test, against the made-up `docker` and
-`kubectl` in `tests/fake`; `bin/test -j3` runs them at once.
+`kubectl` in `tests/fake`; `bin/test -j4` runs them at once.

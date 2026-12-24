@@ -1,5 +1,7 @@
 #include "collector.h"
 
+#include <QJsonDocument>
+
 #include <memory>
 
 #include "parse.h"
@@ -81,32 +83,66 @@ void Collector::refreshPods() {
         return;
     m_podsBusy = true;
     runCommand(this, m_kubectl, {"config", "current-context"}, [this](const Result &current) {
+        if (!current.started) {
+            findKindKubectl(this, m_docker, [this](const QStringList &arguments, const QString &cluster) {
+                podsReadOnly = !arguments.isEmpty();
+                context = podsReadOnly ? "kind-" + cluster : QString();
+                if (podsReadOnly) {
+                    readPods(m_docker, arguments);
+                } else {
+                    pods = {};
+                    finishPods({"missing", {}});
+                }
+            });
+            return;
+        }
+        podsReadOnly = false;
         if (!current.ok()) {
             pods = {};
             context.clear();
-            finishPods(current.started ? Problem{"context", current.error} : Problem{"missing", {}});
+            finishPods({"context", current.error});
             return;
         }
         // The context is pinned for every call after, so a switch halfway
         // can't mix two clusters, and a delete goes where the pod was seen.
         context = QString::fromUtf8(current.out).trimmed();
-        runCommand(this, m_kubectl,
-                   {"--context", context, "--request-timeout=10s", "get", "pods", "--all-namespaces", "--output", "json"},
-                   [this](const Result &list) {
-            if (!list.ok()) {
-                pods = {};
-                finishPods(problemOf(list));
-                return;
-            }
-            readSummaries(list.out);
-        });
+        readPods(m_kubectl, {"--context", context});
     });
 }
 
-void Collector::readSummaries(const QByteArray &list) {
+void Collector::readPods(const QString &program, const QStringList &before) {
+    runCommand(this, program,
+               before + QStringList{"--request-timeout=10s", "get", "pods", "--all-namespaces", "--output", "json"},
+               [this, program, before](const Result &list) {
+        if (!list.ok()) {
+            pods = {};
+            finishPods(problemOf(list));
+            return;
+        }
+        readSummaries(program, before, list.out);
+    });
+}
+
+void Collector::refreshServices() {
+    if (m_servicesBusy || podsReadOnly || context.isEmpty())
+        return;
+    m_servicesBusy = true;
+    runCommand(this, m_kubectl,
+               {"--context", context, "--request-timeout=10s", "get", "services", "--all-namespaces", "--output", "json"},
+               [this](const Result &r) {
+        m_servicesBusy = false;
+        const QJsonObject found = QJsonDocument::fromJson(r.out).object();
+        if (!r.ok() || found == services)
+            return;
+        services = found;
+        emit servicesChanged();
+    });
+}
+
+void Collector::readSummaries(const QString &program, const QStringList &before, const QByteArray &list) {
     const QStringList nodes = parse::nodeNames(list);
     if (nodes.isEmpty()) {
-        pods = parse::pods(list, {});
+        pods = parse::pods(list, {}, podsReadOnly);
         finishPods({});
         return;
     }
@@ -117,9 +153,8 @@ void Collector::readSummaries(const QByteArray &list) {
     };
     auto all = std::make_shared<Summaries>(Summaries{nodes.size(), {}, {}});
     for (const QString &node : nodes) {
-        runCommand(this, m_kubectl,
-                   {"--context", context, "--request-timeout=10s", "get", "--raw",
-                    "/api/v1/nodes/" + node + "/proxy/stats/summary"},
+        runCommand(this, program,
+                   before + QStringList{"--request-timeout=10s", "get", "--raw", "/api/v1/nodes/" + node + "/proxy/stats/summary"},
                    [this, all, list](const Result &r) {
             if (r.ok())
                 all->found << r.out;
@@ -127,7 +162,7 @@ void Collector::readSummaries(const QByteArray &list) {
                 all->problem = {"stats", r.error};
             if (--all->left > 0)
                 return;
-            pods = parse::pods(list, all->found);
+            pods = parse::pods(list, all->found, podsReadOnly);
             finishPods(all->problem);
         });
     }

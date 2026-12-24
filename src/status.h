@@ -31,6 +31,8 @@ private:
     void watchDocker();
     void listContainers();
     void watchPods();
+    void followPods(const QString &program, const QStringList &before);
+    void losePods(const char *code, const QString &detail);
     void readPods();
     void announce();
     void stop(QProcess *&process);

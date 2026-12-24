@@ -90,10 +90,27 @@ Rectangle {
                 onClicked: panel.app.togglePower()
             }
             ActionButton {
-                visible: ["container", "pod", "part"].includes(panel.item.kind || "")
+                visible: !backend.readOnly && ["container", "pod", "part"].includes(panel.item.kind || "")
                 text: qsTr("Logs")
                 onClicked: backend.showLogs(backend.selectedId)
             }
+        }
+
+        // The selected pod's ports, or, with nothing selected, all forwards.
+        Heading {
+            Layout.fillWidth: true
+            Layout.topMargin: 6
+            visible: ports.count > 0
+            text: panel.any ? qsTr("Ports") : qsTr("Forwarded ports")
+        }
+        PortRows {
+            id: ports
+            objectName: "ports"
+            Layout.fillWidth: true
+            visible: count > 0
+            app: panel.app
+            named: !panel.any
+            model: panel.any ? panel.item.ports || [] : backend.scope === "pods" ? backend.forwards : []
         }
 
         Rectangle {

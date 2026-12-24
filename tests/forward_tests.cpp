@@ -107,10 +107,15 @@ private slots:
             QTRY_VERIFY(!backend.forwards().isEmpty() && backend.forwards().first().toMap()["state"] == "active");
             keeper = Forward::load(backend.forwards().first().toMap()["id"].toString())->keeper;
         }
-        const QString process = QString("/proc/%1").arg(keeper);
+        // One that has ended can stay in /proc, without its command line, where
+        // nobody collects orphans, as in a container.
+        auto runs = [&] {
+            QFile command(QString("/proc/%1/cmdline").arg(keeper));
+            return command.open(QIODevice::ReadOnly) && !command.readAll().isEmpty();
+        };
         QVERIFY(keeper > 0);
         QTest::qWait(300);
-        QVERIFY(QFile::exists(process));
+        QVERIFY(runs());
 
         // The next window has it as its own, once, and can stop it.
         Backend backend(fake("docker"), fake("kubectl"));
@@ -124,7 +129,7 @@ private slots:
         QCOMPARE(backend.selected()["ports"].toList()[0].toMap()["local"].toInt(), local);
         backend.stopForward(forward["id"].toString());
         QVERIFY(backend.forwards().isEmpty());
-        QTRY_VERIFY(!QFile::exists(process));
+        QTRY_VERIFY(!runs());
     }
 
     void aForwardWhoseKeeperDiedIsForgotten() {

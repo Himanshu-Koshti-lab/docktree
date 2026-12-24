@@ -9,6 +9,7 @@
 #include <memory>
 
 #include "collector.h"
+#include "forwards.h"
 
 // The window's state: which tree is shown and measured how, where in it the
 // window is, what is selected and marked, and the work of removing it.
@@ -32,6 +33,10 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantMap selected READ selected NOTIFY changed)
     Q_PROPERTY(QVariantList attention READ attention NOTIFY changed)
     Q_PROPERTY(QVariantList marked READ marked NOTIFY changed)
+    // Every port forward to a pod, Docktree's own and those started elsewhere.
+    Q_PROPERTY(QVariantList forwards READ forwards NOTIFY changed)
+    // There is no kubectl: the pods can be looked at, and nothing else.
+    Q_PROPERTY(bool readOnly READ readOnly NOTIFY changed)
     // Removing, stopping or starting is under way, and what failed last time.
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(QVariantList failures READ failures NOTIFY changed)
@@ -57,6 +62,8 @@ public:
     QVariantMap selected() const;
     QVariantList attention() const;
     QVariantList marked() const { return m_marks; }
+    QVariantList forwards() const { return m_forwards; }
+    bool readOnly() const { return m_scope == "pods" && m_collector.podsReadOnly; }
     bool busy() const { return m_busy != nullptr; }
     QVariantList failures() const { return m_failures; }
 
@@ -80,6 +87,11 @@ public:
     Q_INVOKABLE QVariantMap power(const QString &id) const;
     Q_INVOKABLE void stop(const QString &id) { runPower(id, true); }
     Q_INVOKABLE void start(const QString &id) { runPower(id, false); }
+    // From a port on this machine, and no other, to a pod's.
+    Q_INVOKABLE void forward(const QString &pod, int remote, int local);
+    Q_INVOKABLE void stopForward(const QString &id) { m_forwarder.stop(id); }
+    Q_INVOKABLE int suggestPort(int remote) const { return Forwarder::suggest(remote); }
+    Q_INVOKABLE bool portFree(int port) const { return Forwarder::isFree(port); }
     Q_INVOKABLE void showLogs(const QString &id);
     Q_INVOKABLE void dismissFailures();
 
@@ -106,16 +118,20 @@ private:
     void addTiles(const Node &parent, const QRectF &area, int level, int hue, bool marked);
     void layout();
     void dataChanged();
+    void updateForwards();
+    QVariantList portsOf(const Node &pod) const;
     void runPower(const QString &id, bool stop);
     void run(QList<Step> steps);
     void runNext(QList<Step> steps);
 
     Collector m_collector;
+    Forwarder m_forwarder;
+    QList<OutsideForward> m_outside;
     class QTimer *m_timer;
     QString m_scope = "containers", m_metric = "memory", m_filter, m_root, m_selected;
     bool m_live = false;
     QSizeF m_view;
-    QVariantList m_tiles, m_marks, m_failures;
+    QVariantList m_tiles, m_marks, m_failures, m_forwards;
     // Held while something is being removed, so closing the window doesn't
     // leave the list half done.
     std::unique_ptr<QEventLoopLocker> m_busy;

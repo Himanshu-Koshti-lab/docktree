@@ -24,18 +24,37 @@ pods = [
     ("default", "debug-shell", "", [("shell", 12, 0.0, 1)], ""),
 ]
 
+ports = {"checkout": [("http", 8080), ("metrics", 9102)], "catalog": [("http", 8080)], "postgres": [("postgresql", 5432)],
+         "prometheus": [("web", 9090)], "grafana": [("http", 3000)], "coredns": [("metrics", 9153)]}
+
 
 def pod(ns, name, owner, parts, waiting):
     statuses = [{"name": c[0], "ready": not waiting, "restartCount": 12 if waiting else 0,
                  "state": {"waiting": {"reason": waiting}} if waiting else {"running": {}}} for c in parts]
     return {"kind": "Pod",
             "metadata": {"namespace": ns, "name": name, "uid": ns + name, "creationTimestamp": "2026-01-05T08:00:00Z",
-                         "ownerReferences": [{"kind": owner}] if owner else []},
-            "spec": {"nodeName": "demo-control-plane", "containers": [{"name": c[0]} for c in parts]},
+                         "labels": {"app": parts[0][0]},
+                         "ownerReferences": [{"kind": owner, "name": name.rsplit("-", 1)[0]}] if owner else []},
+            "spec": {"nodeName": "demo-control-plane", "containers": [
+                {"name": c[0], "ports": [{"name": n, "containerPort": p} for n, p in ports.get(c[0], [])]} for c in parts]},
             "status": {"phase": "Running", "containerStatuses": statuses}}
 
 
-if args == ["config", "current-context"]:
+# After a "rollout" the checkout pod has another name.
+rolled = os.environ.get("DOCKTREE_FAKE_ROLLOUT")
+if rolled and os.path.exists(rolled):
+    pods[0] = ("shop", "checkout-8d1e2f-n3wer") + pods[0][2:]
+
+if "port-forward" in args:
+    target, pair = args[-2:]
+    local, remote = pair.split(":")
+    if target.split("/")[1] not in [p[1] for p in pods] or remote == "1":
+        sys.exit("error: unable to forward port because pod is not running")
+    print(f"Forwarding from 127.0.0.1:{local} -> {remote}", flush=True)
+    while not (rolled and os.path.exists(rolled) and target.endswith("x2kvp")):
+        time.sleep(0.05)
+    sys.exit("error: lost connection to pod")
+elif args == ["config", "current-context"]:
     print("kind-demo")
 elif "--raw" in args:
     print(json.dumps({"pods": [
@@ -49,5 +68,9 @@ elif "--watch" in args:
     time.sleep(0.8)
     print(json.dumps({"type": "DELETED", "object": pod(*pods[-1])}), flush=True)
     time.sleep(60)
+elif "services" in args:
+    print(json.dumps({"items": [
+        {"metadata": {"namespace": "shop", "name": "checkout"},
+         "spec": {"selector": {"app": "checkout"}, "ports": [{"port": 80, "targetPort": "http"}]}}]}))
 elif "get" in args:
     print(json.dumps({"items": [pod(*p) for p in pods]}))

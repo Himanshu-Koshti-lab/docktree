@@ -7,13 +7,29 @@
 #include <algorithm>
 #include <cmath>
 
+#include "parse.h"
 #include "treemap.h"
 
 Backend::Backend(QString docker, QString kubectl, QObject *parent)
-    : QObject(parent), m_collector(std::move(docker), std::move(kubectl)), m_timer(new QTimer(this)) {
+    : QObject(parent), m_collector(std::move(docker), std::move(kubectl)),
+      m_forwarder(m_collector.kubectl()), m_timer(new QTimer(this)) {
     connect(&m_collector, &Collector::useChanged, this, &Backend::dataChanged);
     connect(&m_collector, &Collector::diskChanged, this, &Backend::dataChanged);
     connect(&m_collector, &Collector::podsChanged, this, &Backend::dataChanged);
+    connect(&m_collector, &Collector::podsChanged, this, [this] {
+        if (m_collector.podsProblem.code.isEmpty() || m_collector.podsProblem.code == "stats")
+            m_forwarder.podsSeen(m_collector.context, m_collector.pods);
+        m_outside = m_collector.podsReadOnly ? QList<OutsideForward>() : OutsideForward::running(m_forwarder.processes());
+        if (std::any_of(m_outside.begin(), m_outside.end(), [](const OutsideForward &f) { return f.kind == "service"; }))
+            m_collector.refreshServices();
+        updateForwards();
+    });
+    connect(&m_collector, &Collector::servicesChanged, this, &Backend::updateForwards);
+    connect(&m_forwarder, &Forwarder::changed, this, &Backend::updateForwards);
+    connect(&m_forwarder, &Forwarder::podsWanted, this, [this] { m_collector.refreshPods(); });
+    connect(&m_forwarder, &Forwarder::failed, this, [this](const QString &name, const QString &error) {
+        m_failures << QVariantMap{{"name", name}, {"id", ""}, {"error", error}};
+    });
     // Neither docker nor a kubelet announces what a container uses, so this
     // one thing is asked for on a timer, and only while the window is in front.
     m_timer->setInterval(5000);
@@ -147,6 +163,9 @@ void Backend::addTiles(const Node &parent, const QRectF &area, int level, int hu
         values << entry.first->value(m_metric);
     const QList<QRectF> rects = squarify(values, area);
     const double gap = level == 0 ? 6 : 2;
+    QHash<QString, QVariantList> locals;
+    for (const QVariant &forward : std::as_const(m_forwards))
+        locals[forward.toMap().value("podId").toString()] << forward.toMap().value("local");
     for (qsizetype i = 0; i < shown.size(); ++i) {
         const Node &child = *shown[i].first;
         const QRectF cell = rects[i];
@@ -170,6 +189,7 @@ void Backend::addTiles(const Node &parent, const QRectF &area, int level, int hu
                                {"width", rect.width()},
                                {"height", rect.height()},
                                {"level", level},
+                               {"locals", locals.value(child.id)},
                                {"hue", own},
                                {"opens", opens},
                                {"marked", isMarkedTile},
@@ -264,6 +284,8 @@ QVariantMap Backend::selected() const {
     QVariantMap map = describe(*found);
     const double total = tree().value(m_metric);
     map["share"] = total > 0 ? found->value(m_metric) / total : 0;
+    if (const Node *pod = found->kind == "part" ? node(m_selected.section('/', 0, 1)) : found; pod->kind == "pod")
+        map["ports"] = portsOf(*pod);
     map["marked"] = isMarked(found->kind == "part" ? m_selected.section('/', 0, 1) : m_selected);
     return map;
 }
@@ -535,6 +557,79 @@ void Backend::runNext(QList<Step> steps) {
     }, 600000);
 }
 
+void Backend::forward(const QString &id, int remote, int local) {
+    const Node *pod = m_collector.pods.find(id);
+    if (!pod || pod->kind != "pod" || m_collector.podsReadOnly || remote < 1 || remote > 65535 || !Forwarder::isFree(local))
+        return;
+    m_failures.clear();
+    m_forwarder.start(m_collector.context, *pod, remote, local);
+}
+
+void Backend::updateForwards() {
+    m_forwards.clear();
+    for (const Forwarder::Forward &f : m_forwarder.list())
+        m_forwards << QVariantMap{{"id", f.id}, {"podId", "p:" + f.space + '/' + f.pod}, {"pod", f.pod}, {"own", true},
+                                  {"remote", f.remote}, {"local", f.local}, {"state", f.state}, {"via", ""}};
+    const Node &pods = m_collector.pods;
+    for (const OutsideForward &f : std::as_const(m_outside)) {
+        // One that names no context took the current one.
+        if (!f.context.isEmpty() && f.context != m_collector.context)
+            continue;
+        for (const auto &[local, remote] : f.ports) {
+            QList<QPair<const Node *, int>> ends;
+            const Node *space = pods.find("n:" + f.space);
+            if (f.kind == "service")
+                ends = parse::servicePods(m_collector.services, pods, f.space, f.name, remote);
+            else if (space)
+                for (const Node &pod : space->children)
+                    if (f.kind == "pod" ? pod.name == f.name : pod.info.value("workload") == f.kind + '/' + f.name)
+                        ends << qMakePair(&pod, parse::podPort(pod, remote));
+            // kubectl picks one of a Service's pods and doesn't say which, so
+            // each that could be it is shown.
+            for (const auto &[pod, port] : std::as_const(ends))
+                m_forwards << QVariantMap{{"id", ""}, {"podId", pod->id}, {"pod", pod->name}, {"own", false},
+                                          {"remote", port}, {"local", local}, {"state", "active"},
+                                          {"via", f.kind == "service" ? "svc/" + f.name : QString()}};
+        }
+    }
+    for (QVariant &value : m_forwards) {
+        QVariantMap forward = value.toMap();
+        if (const Node *pod = pods.find(forward.value("podId").toString()))
+            for (const QVariant &port : pod->info.value("ports").toList())
+                if (port.toMap().value("port") == forward.value("remote"))
+                    forward["name"] = port.toMap().value("name");
+        value = forward;
+    }
+    layout();
+}
+
+QVariantList Backend::portsOf(const Node &pod) const {
+    // The ports the pod declares, each with where it is forwarded, then
+    // forwards to ports it doesn't declare.
+    QVariantList rows, rest;
+    for (const QVariant &forward : m_forwards)
+        if (forward.toMap().value("podId") == pod.id)
+            rest << forward;
+    for (const QVariant &declared : pod.info.value("ports").toList()) {
+        const QVariantMap port = declared.toMap();
+        bool any = false;
+        for (qsizetype i = 0; i < rest.size();) {
+            QVariantMap row = rest[i].toMap();
+            if (row.value("remote") != port.value("port")) {
+                ++i;
+                continue;
+            }
+            row["name"] = port.value("name");
+            rows << row;
+            rest.removeAt(i);
+            any = true;
+        }
+        if (!any)
+            rows << QVariantMap{{"id", ""}, {"remote", port.value("port")}, {"name", port.value("name")}, {"local", 0}};
+    }
+    return rows + rest;
+}
+
 void Backend::dismissFailures() {
     m_failures.clear();
     emit changed();
@@ -542,7 +637,7 @@ void Backend::dismissFailures() {
 
 QStringList Backend::logCommand(const QString &id) const {
     const Node *found = node(id);
-    if (!found)
+    if (!found || readOnly())
         return {};
     if (found->kind == "container")
         return {m_collector.docker(), "logs", "--follow", "--tail", "500", found->info.value("container").toString()};

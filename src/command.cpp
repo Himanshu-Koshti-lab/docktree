@@ -45,3 +45,18 @@ void runCommand(QObject *context, const QString &program, const QStringList &arg
     process->start(program, arguments);
     timeout->start(timeoutMs);
 }
+
+void findKindKubectl(QObject *context, const QString &docker,
+                     std::function<void(const QStringList &, const QString &)> done) {
+    runCommand(context, docker,
+               {"ps", "--filter", "label=io.x-k8s.kind.role=control-plane", "--format",
+                "{{.Names}}\t{{.Label \"io.x-k8s.kind.cluster\"}}"},
+               [done](const Result &r) {
+        const QString first = QString::fromUtf8(r.out).section('\n', 0, 0);
+        const QString node = first.section('\t', 0, 0), cluster = first.section('\t', 1).trimmed();
+        if (!r.ok() || node.isEmpty())
+            done({}, {});
+        else
+            done({"exec", node, "kubectl", "--kubeconfig", "/etc/kubernetes/admin.conf"}, cluster);
+    });
+}

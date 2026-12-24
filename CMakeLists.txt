@@ -27,7 +27,7 @@ target_link_libraries(docktree PRIVATE docktree_core)
 
 # The tests load the real Main.qml, so they carry the resources too.
 enable_testing()
-foreach(name docktree_tests backend_tests window_tests)
+foreach(name docktree_tests backend_tests forward_tests window_tests)
   add_executable(${name} tests/${name}.cpp src/resources.qrc)
   target_link_libraries(${name} PRIVATE docktree_core Qt6::Test)
   add_test(NAME ${name} COMMAND ${name})

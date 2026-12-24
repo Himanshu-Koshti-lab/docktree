@@ -71,7 +71,11 @@ Rectangle {
         anchors.rightMargin: 7
         width: Math.min(implicitWidth, tile.width - 12)
         y: tile.sideBySide ? name.y : name.y + name.height + 1
-        text: tile.app.amount(tile.modelData.value)
+        // A forwarded pod says on which port, instead of its size where
+        // there is no room for both.
+        readonly property string size: tile.app.amount(tile.modelData.value)
+        readonly property string ports: tile.modelData.locals.map(p => ":" + p).join(" ")
+        text: ports === "" ? size : tile.width < 230 ? ports : qsTr("%1 · %2").arg(size).arg(ports)
         color: Qt.alpha(theme.foreground, 0.7)
         font.pixelSize: 12
     }

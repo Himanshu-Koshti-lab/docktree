@@ -79,6 +79,24 @@ private slots:
         QTest::keyClick(window, Qt::Key_2);
         QCOMPARE(backend.metric(), QString("cpu"));
 
+        // Forwarding a port: F, a local port, Enter; the panel then says where.
+        QTest::keyClick(window, Qt::Key_1);
+        QTRY_VERIFY(!backend.tiles().isEmpty());
+        backend.select("p:shop/checkout-7c9f5d-x2kvp");
+        auto *forward = window->findChild<QObject *>("forwardDialog");
+        QTest::keyClick(window, Qt::Key_F);
+        QTRY_VERIFY(forward->property("opened").toBool());
+        const int local = forward->property("local").toInt();
+        QVERIFY(local >= 8080);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_COMPARE(calls(log, QString("port-forward --address 127.0.0.1 pod/checkout-7c9f5d-x2kvp %1:8080").arg(local)).size(), 1);
+        QTRY_VERIFY(!forward->property("visible").toBool());
+        QTRY_VERIFY(!backend.forwards().isEmpty() && backend.forwards().first().toMap()["state"] == "active");
+        auto *stopForward = item(item(window->contentItem(), "port-8080"), "stopForward");
+        QVERIFY(stopForward && stopForward->isVisible());
+        QTest::mouseClick(window, Qt::LeftButton, {}, stopForward->mapToScene(QPointF(8, 8)).toPoint());
+        QTRY_VERIFY(backend.forwards().isEmpty());
+
         // Stopping asks first.
         QTest::keyClick(window, Qt::Key_P);
         QTRY_VERIFY(!backend.tiles().isEmpty());

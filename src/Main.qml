@@ -22,10 +22,11 @@ ApplicationWindow {
     // The theme's own muted color is often too faint for text.
     readonly property color muted: Qt.alpha(theme.foreground, 0.62)
     readonly property color bad: theme.colors.red || "#e06c75"
+    readonly property color good: theme.colors.green || "#98c379"
     readonly property color warn: theme.light ? (theme.colors.orange || "#b45309") : (theme.colors.yellow || "#e5c07b")
     readonly property var palette8: [theme.colors.blue, theme.colors.green, theme.colors.magenta, theme.colors.cyan,
                                      theme.colors.yellow, theme.colors.brown, theme.colors.orange]
-    readonly property bool modal: help.visible || reviewDialog.visible || stopDialog.visible
+    readonly property bool modal: help.visible || reviewDialog.visible || stopDialog.visible || forwardDialog.visible
     readonly property bool typing: filterField.activeFocus
     readonly property bool keys: !modal && !typing
 
@@ -78,7 +79,7 @@ ApplicationWindow {
         if (node.kind === "volume") return qsTr("Volume no container uses")
         return node.status || ""
     }
-    function canMark(node) { return node.markable === true || node.kind === "part" || node.kind === "group" || node.kind === "section" }
+    function canMark(node) { return !backend.readOnly && (node.markable === true || node.kind === "part" || node.kind === "group" || node.kind === "section") }
 
     // The side panel's rows, as label and value in turn.
     function facts(node) {
@@ -107,7 +108,8 @@ ApplicationWindow {
         add(qsTr("Namespace"), pod ? node.namespace : "")
         add(qsTr("Node"), node.node)
         add(qsTr("Image"), node.kind === "container" ? node.image : "")
-        add(qsTr("Ports"), node.ports)
+        add(qsTr("Ports"), node.kind === "container" ? node.ports : "")
+        if (node.keep === "read-only") add(qsTr("Access"), qsTr("Info only: kubectl isn't installed"))
         if (node.kind === "image") add(qsTr("With shared layers"), bytes(node.full))
         if (node.kind === "image" || node.kind === "volume")
             add(qsTr("Used by"), node.usedBy || (node.users > 0 ? qsTr("%Ln containers", "", node.users) : qsTr("Nothing")))
@@ -124,6 +126,17 @@ ApplicationWindow {
         else backend.start(backend.selectedId)
     }
     function markHere() { if (backend.selectedId !== "") backend.toggleMark(backend.selectedId) }
+    // The pod of the selection, which may be a container in one.
+    function askForward(port) {
+        const item = backend.selected
+        if (!item.ports || backend.readOnly) return
+        const id = item.kind === "part" ? backend.selectedId.split("/").slice(0, 2).join("/") : backend.selectedId
+        if (port === undefined) {
+            const waiting = item.ports.find(p => p.local === 0)
+            port = waiting ? waiting.remote : 0
+        }
+        forwardDialog.ask(id, item.pod, port)
+    }
     function errorText() {
         const pods = backend.scope === "pods"
         switch (backend.error) {
@@ -154,6 +167,7 @@ ApplicationWindow {
     Shortcut { sequence: "C"; enabled: win.keys; onActivated: win.review() }
     Shortcut { sequence: "S"; enabled: win.keys; onActivated: win.togglePower() }
     Shortcut { sequence: "L"; enabled: win.keys; onActivated: backend.showLogs(backend.selectedId) }
+    Shortcut { sequence: "F"; enabled: win.keys; onActivated: win.askForward() }
     Shortcut { sequence: "R"; enabled: win.keys; onActivated: backend.refresh() }
     Shortcut { sequence: "/"; enabled: win.keys; onActivated: filterField.forceActiveFocus() }
 
@@ -365,9 +379,10 @@ ApplicationWindow {
                         model: [
                             { keys: "Space", action: qsTr("mark") }, { keys: "Enter", action: qsTr("open") },
                             { keys: "⌫", action: qsTr("up") }, { keys: "C", action: qsTr("review") },
-                            { keys: "S", action: qsTr("stop or start") }, { keys: "L", action: qsTr("logs") },
+                            backend.scope === "pods" ? { keys: "F", action: qsTr("forward a port") } : { keys: "S", action: qsTr("stop or start") }, { keys: "L", action: qsTr("logs") },
                             { keys: "?", action: qsTr("all keys") }
-                        ]
+                        // Without kubectl there is only looking around.
+                        ].filter(hint => !backend.readOnly || ["Enter", "⌫", "?"].includes(hint.keys))
                         delegate: RowLayout {
                             id: hint
                             required property var modelData
@@ -395,6 +410,7 @@ ApplicationWindow {
         }
     }
 
+    ForwardDialog { id: forwardDialog; objectName: "forwardDialog"; app: win }
     ReviewDialog { id: reviewDialog; objectName: "reviewDialog"; app: win }
 
     AppDialog {
@@ -453,6 +469,7 @@ ApplicationWindow {
                     { keys: "C", action: qsTr("Review and remove what is marked") },
                     { keys: "S", action: qsTr("Stop or start the containers") },
                     { keys: "L", action: qsTr("Follow the logs in a terminal") },
+                    { keys: "F", action: qsTr("Forward a port to the pod") },
                     { keys: "/", action: qsTr("Filter by name") },
                     { keys: "R", action: qsTr("Read everything again") },
                     { keys: "?", action: qsTr("Show or hide the shortcuts") },

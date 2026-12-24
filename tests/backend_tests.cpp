@@ -212,7 +212,7 @@ private slots:
     }
 
     void missingProgramsAreSaid() {
-        Backend backend("/nowhere/docker", "/nowhere/kubectl");
+        Backend backend("/nowhere/docker", "/nowhere/kubectl"); // No kind node to read through either.
         backend.refresh();
         QTRY_VERIFY(backend.loaded());
         QCOMPARE(backend.error(), QString("missing"));

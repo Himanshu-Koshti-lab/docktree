@@ -12,8 +12,13 @@ log = os.environ.get("DOCKTREE_FAKE_LOG")
 if log:
     with open(log, "a") as f:
         f.write("docker " + " ".join(args) + "\n")
+# The flags that say which daemon, which the rest doesn't care about.
+while args[:1] in (["--host"], ["--context"]):
+    args = args[2:]
+# What another of the same name took the place of.
+replaced = os.environ.get("DOCKTREE_FAKE_REPLACED")
 fail = os.environ.get("DOCKTREE_FAKE_FAIL")
-if fail and any(fail in a for a in args):
+if fail and "inspect" not in args and any(fail in a for a in args):
     sys.exit("Error response from daemon: " + fail + " is in use")
 
 # name, image, state, status, project, kind cluster, memory, cpu, own layer
@@ -38,7 +43,18 @@ if args[:1] == ["exec"]:
     rest = args[args.index("kubectl") + 3:]
     os.execv(os.path.join(os.path.dirname(os.path.abspath(__file__)), "kubectl"), ["kubectl"] + rest)
 elif args[:2] == ["context", "inspect"]:
-    print(os.environ.get("DOCKER_HOST", "unix:///var/run/docker.sock"))
+    host = os.environ.get("DOCKER_HOST", "unix:///var/run/docker.sock")
+    print("default\t" + host if "{{.Name}}" in args[-1] else host)
+elif args[:1] == ["info"]:
+    print(os.environ.get("DOCKTREE_FAKE_DAEMON", "daemon-1"))
+elif args[:2] == ["volume", "inspect"]:
+    made = {n: "2026-02-01T10:00:00Z" if n == replaced else "2026-01-01T10:00:00Z" for n in args[2:]}
+    if "--format" in args:
+        print(made[args[-1]])
+    else:
+        print(json.dumps([{"Name": n, "CreatedAt": t} for n, t in made.items()]))
+elif args[:2] == ["image", "inspect"]:
+    print("sha256:" + ("b9" if args[-1] == replaced else "a3") * 32)
 elif args[:1] == ["ps"] and "--filter" in args:
     print("demo-control-plane\tdemo")
 elif args[:1] == ["ps"]:

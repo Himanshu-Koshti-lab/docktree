@@ -56,14 +56,18 @@ private slots:
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!review->property("visible").toBool());
         QCOMPARE(backend.marked().size(), 1);
-        QVERIFY(calls(log, "docker stop").isEmpty());
+        QVERIFY(calls(log, " stop ").isEmpty());
 
         QTest::keyClick(window, Qt::Key_C);
         QTRY_VERIFY(review->property("opened").toBool());
+        // It says which Docker, and which container of that name.
+        auto *asked = review->property("contentItem").value<QQuickItem *>();
+        QCOMPARE(item(asked, "reviewPlaces")->property("text").toString(), QString("Docker: default at unix:///var/run/docker.sock"));
+        QCOMPARE(item(asked, "identity")->property("text").toString(), QString("ID 030303030303"));
         auto *remove = item(review->property("contentItem").value<QQuickItem *>(), "removeButton");
         QVERIFY(remove);
         QTest::mouseClick(window, Qt::LeftButton, {}, remove->mapToScene(QPointF(remove->width() / 2, remove->height() / 2)).toPoint());
-        QTRY_COMPARE(calls(log, "docker rm").size(), 1);
+        QTRY_COMPARE(calls(log, " rm ").size(), 1);
         QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 10000);
         QTRY_VERIFY(!review->property("visible").toBool());
 
@@ -106,7 +110,7 @@ private slots:
         QTRY_VERIFY(stop->property("opened").toBool());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!stop->property("visible").toBool());
-        QCOMPARE(calls(log, "docker stop").size(), 1);
+        QCOMPARE(calls(log, " stop ").size(), 1);
 
         auto *help = window->findChild<QObject *>("help");
         QTest::keyClick(window, '?');

@@ -110,7 +110,14 @@ Node dockerUse(const QByteArray &ps, const QByteArray &stats, double *memoryTota
     return root;
 }
 
-Node dockerDisk(const QByteArray &verbose, const QByteArray &totals, const QByteArray &ps) {
+QStringList volumeNames(const QByteArray &verbose) {
+    QStringList names;
+    for (const QJsonValue &v : QJsonDocument::fromJson(verbose).object().value("Volumes").toArray())
+        names << v.toObject().value("Name").toString();
+    return names;
+}
+
+Node dockerDisk(const QByteArray &verbose, const QByteArray &totals, const QByteArray &ps, const QByteArray &volumeDetails) {
     const QJsonObject df = QJsonDocument::fromJson(verbose).object();
     double imagesTotal = 0, cacheTotal = 0, cacheReclaimable = 0;
     for (const QJsonObject &t : jsonLines(totals)) {
@@ -170,6 +177,7 @@ Node dockerDisk(const QByteArray &verbose, const QByteArray &totals, const QByte
             node.reclaimable = node.disk;
         node.state = users > 0 ? "running" : "unused";
         node.info = {{"image", tagged ? node.name : imageId},
+                     {"identity", imageId},
                      {"full", size(i.value("Size").toString())},
                      {"created", i.value("CreatedSince").toString()},
                      {"users", users}};
@@ -186,6 +194,9 @@ Node dockerDisk(const QByteArray &verbose, const QByteArray &totals, const QByte
         images.add(shared);
     }
 
+    QHash<QString, QString> made;
+    for (const QJsonValue &v : QJsonDocument::fromJson(volumeDetails).array())
+        made.insert(v.toObject().value("Name").toString(), v.toObject().value("CreatedAt").toString());
     Node volumes = section("volumes");
     static const QRegularExpression anonymous("^[0-9a-f]{64}$");
     for (const QJsonValue &value : df.value("Volumes").toArray()) {
@@ -206,7 +217,7 @@ Node dockerDisk(const QByteArray &verbose, const QByteArray &totals, const QByte
         else
             node.reclaimable = node.disk;
         node.state = links > 0 ? "running" : "unused";
-        node.info = {{"volume", name}, {"users", links}, {"usedBy", user}};
+        node.info = {{"volume", name}, {"identity", made.value(name)}, {"users", links}, {"usedBy", user}};
         volumes.add(node);
     }
 
@@ -414,6 +425,7 @@ Node pods(const QByteArray &podList, const QList<QByteArray> &summaries, bool re
         node.info = status;
         node.info["namespace"] = ns;
         node.info["pod"] = name;
+        node.info["identity"] = meta.value("uid").toString();
         node.info["node"] = pod.value("spec").toObject().value("nodeName").toString();
         node.info["created"] =
             double(QDateTime::fromString(meta.value("creationTimestamp").toString(), Qt::ISODate).toMSecsSinceEpoch());

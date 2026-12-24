@@ -6,6 +6,7 @@
 #include <QSizeF>
 #include <QVariantList>
 
+#include <functional>
 #include <memory>
 
 #include "collector.h"
@@ -95,8 +96,9 @@ public:
     Q_INVOKABLE void showLogs(const QString &id);
     Q_INVOKABLE void dismissFailures();
 
-    // The commands that remove a mark, in order. Nothing is forced: docker and
-    // kubectl refuse what is still in use, and the window says so.
+    // The commands that remove a mark, in order, at the address it was shown
+    // with. Nothing is forced: docker and kubectl refuse what is still in use,
+    // and the window says so.
     static QList<QStringList> removal(const QVariantMap &mark);
     QStringList logCommand(const QString &id) const;
 
@@ -106,8 +108,10 @@ signals:
 
 private:
     struct Step {
-        QString id, name;
+        QVariantMap target; // As it was shown when it was agreed to.
+        bool marked = false;
         QList<QStringList> commands; // Each starts with its program.
+        QByteArray input;
     };
     const Node &tree() const;
     const Node *root() const;
@@ -123,6 +127,10 @@ private:
     void runPower(const QString &id, bool stop);
     void run(QList<Step> steps);
     void runNext(QList<Step> steps);
+    void skip(QList<Step> steps, const QString &code, const QString &error);
+    // Whether a target is still where and what it was: an empty code when it
+    // is, or "moved", "replaced" or "unknown", or docker's own error.
+    void verify(const QVariantMap &target, std::function<void(const QString &code, const QString &error)> done);
 
     Collector m_collector;
     Forwarder m_forwarder;

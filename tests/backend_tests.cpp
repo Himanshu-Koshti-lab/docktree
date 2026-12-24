@@ -2,6 +2,9 @@
 
 #include "command.h"
 
+// Every call is held to the address the containers were read from.
+static const QString docker = "docker --host unix:///var/run/docker.sock ";
+
 class BackendTests : public QObject {
     Q_OBJECT
 
@@ -175,10 +178,74 @@ private slots:
                 ran << call;
         const QString web = container(5).mid(2), registry = container(8).mid(2);
         // Containers first, a running one stopped before it goes; nothing forced.
-        QCOMPARE(ran, (QStringList{"docker stop " + web, "docker rm " + web, "docker rm " + registry,
-                                   "docker volume rm old-shop-data", "docker image rm shop/api:3.1.0",
-                                   "docker builder prune --all --force",
-                                   "kubectl --context kind-demo --namespace default delete pod debug-shell --wait=false"}));
+        QCOMPARE(ran, (QStringList{docker + "stop " + web, docker + "rm " + web, docker + "rm " + registry,
+                                   docker + "volume rm old-shop-data", docker + "image rm shop/api:3.1.0",
+                                   docker + "builder prune --all --force",
+                                   "kubectl --context kind-demo --server https://127.0.0.1:6443 delete --raw "
+                                   "/api/v1/namespaces/default/pods/debug-shell --filename -"}));
+    }
+
+    void whatChangedSinceTheReviewIsLeftAlone_data() {
+        QTest::addColumn<QString>("mark");
+        QTest::addColumn<QByteArray>("variable");
+        QTest::addColumn<QByteArray>("value");
+        QTest::addColumn<QString>("code");
+        const QByteArray elsewhere = R"({"clusters":[{"cluster":{"server":"https://127.0.0.1:7443"}}],"users":[{"user":{}}]})";
+        for (const QString &mark : {container(8), QString("i:shop/api:3.1.0"), QString("v:old-shop-data"), QString("cache")}) {
+            QTest::addRow("%s, another address", qPrintable(mark.left(9))) << mark << QByteArray("DOCKER_HOST") << QByteArray("unix:///other.sock") << "moved";
+            QTest::addRow("%s, another daemon", qPrintable(mark.left(9))) << mark << QByteArray("DOCKTREE_FAKE_DAEMON") << QByteArray("daemon-2") << "moved";
+        }
+        QTest::newRow("a moved tag") << "i:shop/api:3.1.0" << QByteArray("DOCKTREE_FAKE_REPLACED") << QByteArray("shop/api:3.1.0") << "replaced";
+        QTest::newRow("a new volume") << "v:old-shop-data" << QByteArray("DOCKTREE_FAKE_REPLACED") << QByteArray("old-shop-data") << "replaced";
+        QTest::newRow("a new pod") << "p:default/debug-shell" << QByteArray("DOCKTREE_FAKE_REPLACED") << QByteArray("debug-shell") << "replaced";
+        QTest::newRow("another cluster") << "p:default/debug-shell" << QByteArray("DOCKTREE_FAKE_CONFIG") << elsewhere << "moved";
+    }
+    void whatChangedSinceTheReviewIsLeftAlone() {
+        QFETCH(QString, mark);
+        QFETCH(QByteArray, variable);
+        QFETCH(QByteArray, value);
+        QFETCH(QString, code);
+        QTemporaryDir dir;
+        const QString log = dir.filePath("log");
+        qputenv("DOCKTREE_FAKE_LOG", log.toUtf8());
+        Backend backend(fake("docker"), fake("kubectl"));
+        if (mark.startsWith("p:"))
+            backend.setScope("pods");
+        else if (!mark.startsWith("c:"))
+            backend.setMetric("disk");
+        backend.refresh();
+        QTRY_VERIFY(backend.loaded());
+        backend.toggleMark(mark);
+        QCOMPARE(backend.marked().size(), 1);
+        // The review can say which one, and where.
+        const QVariantMap shown = backend.marked().first().toMap();
+        QVERIFY(!shown["address"].toString().isEmpty() && !shown["where"].toString().isEmpty());
+        QVERIFY(mark == "cache" || !shown["identity"].toString().isEmpty());
+
+        qputenv(variable.constData(), value);
+        backend.removeMarked();
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 10000);
+        QCOMPARE(backend.failures().size(), 1);
+        QCOMPARE(backend.failures().first().toMap()["code"].toString(), code);
+        // It has to be marked, and so reviewed, again.
+        QVERIFY(backend.marked().isEmpty());
+        for (const QString &call : calls(log, ""))
+            QVERIFY2(!call.contains(QRegularExpression(" (stop|rm|prune) ")), qPrintable(call));
+        // The new pod was asked for, and refused by the server for its UID.
+        QCOMPARE(calls(log, " delete ").size(), mark.startsWith("p:") && code == "replaced" ? 1 : 0);
+    }
+
+    void aMarkGoesWhenItsNameIsTakenOver() {
+        Backend backend(fake("docker"), fake("kubectl"));
+        backend.setMetric("disk");
+        QTRY_VERIFY(backend.loaded());
+        backend.toggleMark("v:old-shop-data");
+        backend.toggleMark("cache");
+        qputenv("DOCKTREE_FAKE_REPLACED", "old-shop-data");
+        backend.refresh();
+        QTRY_COMPARE(backend.marked().size(), 1);
+        QCOMPARE(backend.marked().first().toMap()["id"].toString(), QString("cache"));
+        QCOMPARE(names(backend.failures()), QStringList{"old-shop-data"});
     }
 
     void aFailedRemovalIsReportedAndStaysMarked() {
@@ -207,10 +274,10 @@ private slots:
         QVERIFY(!backend.power(container(8))["stops"].toBool());
         backend.stop("g:compose/blog");
         QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 10000);
-        QCOMPARE(calls(log, "docker stop").size(), 2);
+        QCOMPARE(calls(log, docker + "stop").size(), 2);
         backend.start(container(8));
         QTRY_VERIFY_WITH_TIMEOUT(!backend.busy(), 10000);
-        QCOMPARE(calls(log, "docker start"), QStringList{"docker start " + container(8).mid(2)});
+        QCOMPARE(calls(log, docker + "start"), QStringList{docker + "start " + container(8).mid(2)});
     }
 
     void localOnlyLeavesOtherClustersAlone_data() {
@@ -308,6 +375,8 @@ private slots:
         qunsetenv("DOCKTREE_FAKE_LOG");
         qunsetenv("DOCKTREE_FAKE_FAIL");
         qunsetenv("DOCKTREE_FAKE_CONFIG");
+        qunsetenv("DOCKTREE_FAKE_DAEMON");
+        qunsetenv("DOCKTREE_FAKE_REPLACED");
         qunsetenv("DOCKER_HOST");
     }
 };

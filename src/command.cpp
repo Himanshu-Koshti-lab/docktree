@@ -17,7 +17,7 @@ void dieWithParent(QProcess *process) {
 }
 
 void runCommand(QObject *context, const QString &program, const QStringList &arguments,
-                std::function<void(const Result &)> done, int timeoutMs) {
+                std::function<void(const Result &)> done, int timeoutMs, const QByteArray &input) {
     auto *process = new QProcess(context);
     auto *timeout = new QTimer(process);
     auto timedOut = std::make_shared<bool>(false);
@@ -48,6 +48,9 @@ void runCommand(QObject *context, const QString &program, const QStringList &arg
     });
     dieWithParent(process);
     process->start(program, arguments);
+    if (!input.isEmpty())
+        process->write(input);
+    process->closeWriteChannel();
     timeout->start(timeoutMs);
 }
 
@@ -79,25 +82,51 @@ void findCluster(QObject *context, const QString &kubectl, bool localOnly, std::
         // can't mix two clusters, and a delete goes where the pod was seen.
         target.context = QString::fromUtf8(current.out).trimmed();
         target.arguments = {"--context", target.context};
-        if (!localOnly) {
-            done(target);
-            return;
-        }
         // Reads the file only; nothing is contacted and no helper is run.
         runCommand(context, kubectl, {"--context", target.context, "config", "view", "--minify", "--output", "json"},
-                   [target, done](const Result &view) mutable {
+                   [target, localOnly, done](const Result &view) mutable {
             const QJsonObject config = QJsonDocument::fromJson(view.out).object();
             const QJsonObject cluster = config.value("clusters").toArray().first().toObject().value("cluster").toObject();
             const QJsonObject user = config.value("users").toArray().first().toObject().value("user").toObject();
             const QString server = cluster.value("server").toString();
+            target.server = server;
             const bool local = view.ok() && QHostAddress(QUrl(server).host()).isLoopback() && !cluster.contains("proxy-url")
                 && !user.contains("exec") && !user.contains("auth-provider");
             // The address that was checked is the one that is used, whatever
             // the file says by then.
-            if (local)
+            if (!server.isEmpty())
                 target.arguments << "--server" << server;
-            else
+            if (localOnly && !local)
                 target.remote = server.isEmpty() ? target.context : server;
+            done(target);
+        });
+    });
+}
+
+QStringList DockerTarget::argumentsFor(const QString &name, const QString &host) {
+    // The address itself where that is all there is to it. A TCP one can have
+    // certificates that only its context knows.
+    if (host.startsWith("unix://") || host.startsWith("ssh://"))
+        return {"--host", host};
+    return name.isEmpty() ? QStringList() : QStringList{"--context", name};
+}
+
+void findDocker(QObject *context, const QString &docker, std::function<void(const DockerTarget &)> done) {
+    runCommand(context, docker, {"context", "inspect", "--format", "{{.Name}}\t{{.Endpoints.docker.Host}}"},
+               [=](const Result &r) {
+        DockerTarget target;
+        if (!r.ok()) {
+            done(target); // What is asked next says what is wrong.
+            return;
+        }
+        const QString line = QString::fromUtf8(r.out).trimmed();
+        target.name = line.section('\t', 0, 0);
+        target.host = line.section('\t', 1);
+        target.arguments = DockerTarget::argumentsFor(target.name, target.host);
+        runCommand(context, docker, target.arguments + QStringList{"info", "--format", "{{.ID}}"},
+                   [target, done](const Result &info) mutable {
+            if (info.ok())
+                target.daemon = QString::fromUtf8(info.out).trimmed();
             done(target);
         });
     });

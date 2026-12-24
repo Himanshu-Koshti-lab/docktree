@@ -28,7 +28,8 @@ extern const char *const psFormat;
 Node dockerUse(const QByteArray &ps, const QByteArray &stats, double *memoryTotal = nullptr);
 // Images, volumes, build cache and the containers' own layers, from
 // `docker system df -v` and the totals of `docker system df`.
-Node dockerDisk(const QByteArray &verbose, const QByteArray &totals, const QByteArray &ps);
+Node dockerDisk(const QByteArray &verbose, const QByteArray &totals, const QByteArray &ps, const QByteArray &volumeDetails = {});
+QStringList volumeNames(const QByteArray &verbose);
 // Namespaces, their pods and the pods' containers, from `kubectl get pods` and
 // each node's kubelet summary.
 // Read-only pods can be looked at and nothing else.

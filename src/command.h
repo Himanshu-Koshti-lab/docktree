@@ -17,7 +17,7 @@ struct Result {
 // One that hasn't finished after the timeout is stopped and counts as failed.
 // Nothing is called after `context` is gone.
 void runCommand(QObject *context, const QString &program, const QStringList &arguments,
-                std::function<void(const Result &)> done, int timeoutMs = 20000);
+                std::function<void(const Result &)> done, int timeoutMs = 20000, const QByteArray &input = {});
 
 // Without kubectl, a kind cluster's pods can still be read: its control plane
 // is a container that carries a kubectl of its own. Calls back with the docker
@@ -31,10 +31,19 @@ struct KubeTarget {
     bool started = true; // false when kubectl isn't installed
     QString error;       // kubectl has no context, in its own words.
     QString remote;      // The address that was left alone for not being local.
-    QString context;
+    QString context, server;
     QStringList arguments; // What every call after this one starts with.
 };
 void findCluster(QObject *context, const QString &kubectl, bool localOnly, std::function<void(const KubeTarget &)> done);
+
+// Which Docker answers now: the address its current context or DOCKER_HOST
+// leads to, and the daemon there, which has an id of its own.
+struct DockerTarget {
+    QString name, host, daemon;
+    QStringList arguments; // Hold every call after this one to it.
+    static QStringList argumentsFor(const QString &name, const QString &host);
+};
+void findDocker(QObject *context, const QString &docker, std::function<void(const DockerTarget &)> done);
 
 // Checks, without contacting it, that docker leads to a socket on this machine,
 // and holds every docker started after to that socket. Calls back with the

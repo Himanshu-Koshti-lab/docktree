@@ -49,9 +49,12 @@ void Collector::refreshUse() {
         }
         emit useChanged();
     };
-    runCommand(this, m_docker, psArguments, [both, finish](const Result &r) { both->ps = r; finish(); });
-    runCommand(this, m_docker, {"stats", "--no-stream", "--no-trunc", "--format", "{{json .}}"},
-               [both, finish](const Result &r) { both->stats = r; finish(); });
+    findDocker(this, m_docker, [=](const DockerTarget &from) {
+        useFrom = from;
+        runCommand(this, m_docker, from.arguments + psArguments, [both, finish](const Result &r) { both->ps = r; finish(); });
+        runCommand(this, m_docker, from.arguments + QStringList{"stats", "--no-stream", "--no-trunc", "--format", "{{json .}}"},
+                   [both, finish](const Result &r) { both->stats = r; finish(); });
+    });
 }
 
 void Collector::refreshDisk() {
@@ -67,21 +70,44 @@ void Collector::refreshDisk() {
         if (--all->left > 0)
             return;
         m_diskBusy = false;
-        diskLoaded = true;
         diskProblem = {};
         for (const Result *result : {&all->ps, &all->verbose, &all->totals})
             if (!result->ok())
                 diskProblem = problemOf(*result);
-        disk = diskProblem.code.isEmpty() ? parse::dockerDisk(all->verbose.out, all->totals.out, all->ps.out) : Node{};
-        emit diskChanged();
+        if (!diskProblem.code.isEmpty()) {
+            disk = {};
+            diskLoaded = true;
+            emit diskChanged();
+            return;
+        }
+        // Only this says when a volume was made, which is what tells it from
+        // another of the same name. It names those it finds and fails for one
+        // that has gone since.
+        const QStringList volumes = parse::volumeNames(all->verbose.out);
+        auto show = [this, all](const QByteArray &details) {
+            disk = parse::dockerDisk(all->verbose.out, all->totals.out, all->ps.out, details);
+            m_diskBusy = false;
+            diskLoaded = true;
+            emit diskChanged();
+        };
+        if (volumes.isEmpty()) {
+            show({});
+            return;
+        }
+        m_diskBusy = true;
+        runCommand(this, m_docker, diskFrom.arguments + QStringList{"volume", "inspect"} + volumes,
+                   [show](const Result &r) { show(r.out); });
     };
     // Measuring large volumes means walking them, which can take a while.
     const int patient = 120000;
-    runCommand(this, m_docker, psArguments, [all, finish](const Result &r) { all->ps = r; finish(); });
-    runCommand(this, m_docker, {"system", "df", "--verbose", "--format", "{{json .}}"},
-               [all, finish](const Result &r) { all->verbose = r; finish(); }, patient);
-    runCommand(this, m_docker, {"system", "df", "--format", "{{json .}}"},
-               [all, finish](const Result &r) { all->totals = r; finish(); }, patient);
+    findDocker(this, m_docker, [=](const DockerTarget &from) {
+        diskFrom = from;
+        runCommand(this, m_docker, from.arguments + psArguments, [all, finish](const Result &r) { all->ps = r; finish(); });
+        runCommand(this, m_docker, from.arguments + QStringList{"system", "df", "--verbose", "--format", "{{json .}}"},
+                   [all, finish](const Result &r) { all->verbose = r; finish(); }, patient);
+        runCommand(this, m_docker, from.arguments + QStringList{"system", "df", "--format", "{{json .}}"},
+                   [all, finish](const Result &r) { all->totals = r; finish(); }, patient);
+    });
 }
 
 void Collector::refreshPods() {
@@ -91,6 +117,7 @@ void Collector::refreshPods() {
     findCluster(this, m_kubectl, localOnly, [this](const KubeTarget &cluster) {
         podsReadOnly = false;
         context = cluster.context;
+        server = cluster.server;
         if (!cluster.remote.isEmpty()) {
             finishPods({"remote", cluster.remote});
         } else if (cluster.started && !cluster.error.isEmpty()) {

@@ -15,7 +15,7 @@ struct Node {
     double disk = 0;   // bytes
     double reclaimable = 0;
     QString state = "running"; // running, stopped, problem, unused
-    // Why it can't be removed ("kind-node", "static-pod", "in-use", "shared"),
+    // Why it can't be removed ("kind-node", "in-use", "shared"),
     // empty when it can.
     QString keep;
     QVariantMap info; // What the side panel shows about it.
@@ -44,6 +44,6 @@ struct Node {
     // An unhealthy container is up all the same; a crashing pod is not.
     bool up() const { return state == "running" || (kind == "container" && state == "problem"); }
     bool markable() const {
-        return keep.isEmpty() && QStringList{"container", "pod", "image", "volume", "cache"}.contains(kind);
+        return keep.isEmpty() && QStringList{"container", "image", "volume", "cache"}.contains(kind);
     }
 };

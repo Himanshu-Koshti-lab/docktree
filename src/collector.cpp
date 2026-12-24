@@ -117,7 +117,6 @@ void Collector::refreshPods() {
     findCluster(this, m_kubectl, localOnly, [this](const KubeTarget &cluster) {
         podsReadOnly = false;
         context = cluster.context;
-        server = cluster.server;
         if (!cluster.remote.isEmpty()) {
             finishPods({"remote", cluster.remote});
         } else if (cluster.started && !cluster.error.isEmpty()) {

@@ -101,8 +101,8 @@ public:
     Q_INVOKABLE void dismissFailures();
 
     // The commands that remove a mark, in order, at the address it was shown
-    // with. Nothing is forced: docker and kubectl refuse what is still in use,
-    // and the window says so.
+    // with. Nothing is forced: docker refuses what is still in use, and the
+    // window says so. Pods are only looked at and forwarded to.
     static QList<QStringList> removal(const QVariantMap &mark);
     QStringList logCommand(const QString &id) const;
 
@@ -114,8 +114,7 @@ private:
     struct Step {
         QVariantMap target; // As it was shown when it was agreed to.
         bool marked = false;
-        QList<QStringList> commands; // Each starts with its program.
-        QByteArray input;
+        QList<QStringList> commands; // What docker is given.
     };
     const Node &tree() const;
     const DockerTarget &dockerFrom() const { return m_metric == "disk" ? m_collector.diskFrom : m_collector.useFrom; }

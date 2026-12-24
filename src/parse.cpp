@@ -425,7 +425,6 @@ Node pods(const QByteArray &podList, const QList<QByteArray> &summaries, bool re
         node.info = status;
         node.info["namespace"] = ns;
         node.info["pod"] = name;
-        node.info["identity"] = meta.value("uid").toString();
         node.info["node"] = pod.value("spec").toObject().value("nodeName").toString();
         node.info["created"] =
             double(QDateTime::fromString(meta.value("creationTimestamp").toString(), Qt::ISODate).toMSecsSinceEpoch());
@@ -453,9 +452,6 @@ Node pods(const QByteArray &podList, const QList<QByteArray> &summaries, bool re
                                              {"name", p.toObject().value("name").toString()}};
             }
         node.info["ports"] = ports;
-        // The kubelet runs a static pod from a file; deleting it does nothing.
-        if (owner == "Node")
-            node.keep = "static-pod";
         if (readOnly)
             node.keep = "read-only";
         group.add(node);

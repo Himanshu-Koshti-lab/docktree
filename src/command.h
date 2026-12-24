@@ -17,7 +17,7 @@ struct Result {
 // One that hasn't finished after the timeout is stopped and counts as failed.
 // Nothing is called after `context` is gone.
 void runCommand(QObject *context, const QString &program, const QStringList &arguments,
-                std::function<void(const Result &)> done, int timeoutMs = 20000, const QByteArray &input = {});
+                std::function<void(const Result &)> done, int timeoutMs = 20000);
 
 // Without kubectl, a kind cluster's pods can still be read: its control plane
 // is a container that carries a kubectl of its own. Calls back with the docker
@@ -31,7 +31,7 @@ struct KubeTarget {
     bool started = true; // false when kubectl isn't installed
     QString error;       // kubectl has no context, in its own words.
     QString remote;      // The address that was left alone for not being local.
-    QString context, server;
+    QString context;
     QStringList arguments; // What every call after this one starts with.
 };
 void findCluster(QObject *context, const QString &kubectl, bool localOnly, std::function<void(const KubeTarget &)> done);

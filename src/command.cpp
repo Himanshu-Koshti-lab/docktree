@@ -17,7 +17,7 @@ void dieWithParent(QProcess *process) {
 }
 
 void runCommand(QObject *context, const QString &program, const QStringList &arguments,
-                std::function<void(const Result &)> done, int timeoutMs, const QByteArray &input) {
+                std::function<void(const Result &)> done, int timeoutMs) {
     auto *process = new QProcess(context);
     auto *timeout = new QTimer(process);
     auto timedOut = std::make_shared<bool>(false);
@@ -48,9 +48,6 @@ void runCommand(QObject *context, const QString &program, const QStringList &arg
     });
     dieWithParent(process);
     process->start(program, arguments);
-    if (!input.isEmpty())
-        process->write(input);
-    process->closeWriteChannel();
     timeout->start(timeoutMs);
 }
 
@@ -89,7 +86,6 @@ void findCluster(QObject *context, const QString &kubectl, bool localOnly, std::
             const QJsonObject cluster = config.value("clusters").toArray().first().toObject().value("cluster").toObject();
             const QJsonObject user = config.value("users").toArray().first().toObject().value("user").toObject();
             const QString server = cluster.value("server").toString();
-            target.server = server;
             const bool local = view.ok() && QHostAddress(QUrl(server).host()).isLoopback() && !cluster.contains("proxy-url")
                 && !user.contains("exec") && !user.contains("auth-provider");
             // The address that was checked is the one that is used, whatever

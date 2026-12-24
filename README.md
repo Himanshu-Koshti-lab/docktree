@@ -24,16 +24,16 @@ theme and language, live (English and Danish so far).
 ![The review: which Docker it is, and what is removed, each with its identity](docs/review.png)
 
 Nothing happens until you review the marked list and press **Remove**. The review
-names the Docker or cluster and its address, and says exactly which one each item
-is: a container's or image's ID, a pod's UID, when a volume was made.
+names the Docker and its address, and says exactly which one each item is: a
+container's or image's ID, or when a volume was made.
 
 - Nothing is forced: a container is stopped before it is removed and keeps its
   volumes, and what Docker says is in use can't be marked.
-- **Volumes are deleted with their data**, and so are pods that nothing recreates;
-  the review says so in red.
-- A kind cluster's nodes and static pods can't be removed from here.
+- **Volumes are deleted with their data**; the review says so in red.
+- Pods are never removed, only looked at and forwarded to. A kind cluster's node
+  containers can't be removed from here either.
 - What you agree to is held to that address and that identity. Both are checked
-  again right before each command, and a pod's UID by the cluster itself as it deletes.
+  again right before each command.
 - If the context, the daemon or the item is another one by then, it is left alone
   and unmarked. To remove it you mark and review it again.
 - Only a Docker at a local socket can be changed. One reached over TCP or SSH is
@@ -78,7 +78,7 @@ its control-plane container. They are info only: no forwards, logs or removing.
 | `Tab` | Next largest tile |
 | `Enter`, double click | Open the group |
 | `⌫` `Esc` | Go back up |
-| `Space` `X`, right click | Mark or unmark |
+| `Space` `X`, right click | Mark or unmark, but for pods |
 | `C` | Review and remove what is marked |
 | `S` | Stop (asks first) or start the containers |
 | `F` | Forward a port to the pod |

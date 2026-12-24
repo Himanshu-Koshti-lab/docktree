@@ -32,7 +32,7 @@ public:
     Problem useProblem, diskProblem, podsProblem;
     bool useLoaded = false, diskLoaded = false, podsLoaded = false;
     double memoryTotal = 0;
-    QString context, server;
+    QString context;
     DockerTarget useFrom, diskFrom; // Whose containers, and whose disk, these are.
     // There is no kubectl, and the pods were read through a kind node instead:
     // good for looking, not for doing.

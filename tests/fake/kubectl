@@ -45,7 +45,13 @@ rolled = os.environ.get("DOCKTREE_FAKE_ROLLOUT")
 if rolled and os.path.exists(rolled):
     pods[0] = ("shop", "checkout-8d1e2f-n3wer") + pods[0][2:]
 
-if "wait" in args:
+replaced = os.environ.get("DOCKTREE_FAKE_REPLACED")
+if "delete" in args:
+    name = args[args.index("--raw") + 1].split("/")
+    wanted = json.load(sys.stdin)["preconditions"]["uid"]
+    if name[-1] == replaced or wanted != name[-3] + name[-1]:
+        sys.exit("Error from server (Conflict): the UID in the precondition does not match the UID in record")
+elif "wait" in args:
     while not (rolled and os.path.exists(rolled) and args[-2].endswith("x2kvp")):
         time.sleep(0.05)
 elif "port-forward" in args:

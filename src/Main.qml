@@ -122,7 +122,7 @@ ApplicationWindow {
     function review() { if (backend.marked.length > 0 && !backend.busy) reviewDialog.open() }
     function togglePower() {
         if (powerNames.length === 0 || backend.busy) return
-        if (powerStops) stopDialog.ask(backend.selectedId, powerNames)
+        if (powerStops) stopDialog.ask(backend.selectedId, powerNames, place(power.target))
         else backend.start(backend.selectedId)
     }
     function markHere() { if (backend.selectedId !== "") backend.toggleMark(backend.selectedId) }
@@ -136,6 +136,18 @@ ApplicationWindow {
             port = waiting ? waiting.remote : 0
         }
         forwardDialog.ask(id, item.pod, port)
+    }
+    // Which Docker or cluster something is in, for a question about it.
+    function place(item) {
+        return (item.kind === "pod" ? qsTr("Cluster: %1 at %2") : qsTr("Docker: %1 at %2")).arg(item.where || "?").arg(item.address || "?")
+    }
+    function failureText(failure) {
+        switch (failure.code) {
+        case "moved": return qsTr("left alone, as Docker or the cluster is another one now. Mark it again to review it.")
+        case "replaced": return qsTr("left alone, as it changed since it was marked. Mark it again to review it.")
+        case "unknown": return qsTr("left alone, as Docktree couldn't tell exactly which one it is.")
+        default: return failure.error
+        }
     }
     function errorText() {
         const pods = backend.scope === "pods"
@@ -288,7 +300,7 @@ ApplicationWindow {
                             id: trouble
                             Layout.fillWidth: true
                             text: backend.failures.length > 0
-                                ? backend.failures.map(f => qsTr("%1: %2").arg(f.name).arg(f.error)).join("\n")
+                                ? backend.failures.map(f => qsTr("%1: %2").arg(win.nodeName(f)).arg(win.failureText(f))).join("\n")
                                 : win.errorText() + "\n" + backend.errorDetail
                             wrapMode: Text.Wrap
                             maximumLineCount: 6
@@ -418,7 +430,8 @@ ApplicationWindow {
         objectName: "stopDialog"
         property string target: ""
         property var names: []
-        function ask(id, containers) { target = id; names = containers; open() }
+        property string place: ""
+        function ask(id, containers, where) { target = id; names = containers; place = where; open() }
         contentItem: ColumnLayout {
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
@@ -427,6 +440,12 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 text: qsTr("Stop %Ln containers?", "", stopDialog.names.length)
                 font.pixelSize: 20
+            }
+            PlainLabel {
+                Layout.preferredWidth: 400
+                text: stopDialog.place
+                wrapMode: Text.WrapAnywhere
+                maximumLineCount: 3
             }
             PlainLabel {
                 Layout.preferredWidth: 400

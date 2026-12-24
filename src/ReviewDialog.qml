@@ -22,6 +22,26 @@ AppDialog {
     }
     function final(mark) { return mark.kind === "volume" || (mark.kind === "pod" && !mark.owner) }
 
+    // Which of that name it is: the one thing another can't have.
+    function identity(mark) {
+        const id = String(mark.identity || "")
+        switch (mark.kind) {
+        case "pod": return qsTr("%1 · UID %2").arg(mark.namespace).arg(id)
+        case "volume": return qsTr("%1 · made %2").arg(mark.volume.slice(0, 24)).arg(id)
+        case "cache": return ""
+        default: return qsTr("ID %1").arg(id.replace("sha256:", "").slice(0, 12))
+        }
+    }
+    // Marks can come from Docker and from the cluster, so each is named once.
+    readonly property var places: {
+        const found = []
+        for (const mark of backend.marked) {
+            const place = dialog.app.place(mark)
+            if (found.indexOf(place) < 0) found.push(place)
+        }
+        return found
+    }
+
     contentItem: ColumnLayout {
         LayoutMirroring.enabled: dialog.app.rightToLeft
         LayoutMirroring.childrenInherit: true
@@ -31,6 +51,13 @@ AppDialog {
             Layout.fillWidth: true
             text: qsTr("Remove %Ln marked?", "", dialog.count)
             font.pixelSize: 20
+        }
+        PlainLabel {
+            objectName: "reviewPlaces"
+            Layout.preferredWidth: Math.min(560, dialog.app.width - 100)
+            text: dialog.places.join("\n")
+            wrapMode: Text.WrapAnywhere
+            maximumLineCount: 6
         }
         ListView {
             objectName: "reviewList"
@@ -43,7 +70,7 @@ AppDialog {
                 id: row
                 required property var modelData
                 width: ListView.view.width
-                height: 48
+                height: which.text !== "" ? 66 : 48
                 PlainLabel {
                     anchors.left: parent.left
                     anchors.right: size.left
@@ -58,6 +85,17 @@ AppDialog {
                     y: 25
                     text: dialog.effect(row.modelData)
                     color: dialog.final(row.modelData) ? dialog.app.bad : dialog.app.muted
+                    font.pixelSize: 12
+                }
+                PlainLabel {
+                    id: which
+                    objectName: "identity"
+                    anchors.left: parent.left
+                    anchors.right: size.left
+                    anchors.rightMargin: 10
+                    y: 42
+                    text: dialog.identity(row.modelData)
+                    color: dialog.app.muted
                     font.pixelSize: 12
                 }
                 PlainLabel {
